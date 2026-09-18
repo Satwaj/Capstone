@@ -55,12 +55,30 @@ router.get(
         // domain: ".cryboy.in", // works across all *.cryboy.in subdomains
         maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
       });
-      res.redirect("http://localhost:5173"); // Redirect to your frontend after successful login
+      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+      res.redirect(`${frontendUrl}?token=${token}`);
     } catch (err) {
       console.error("Error during Google authentication:", err);
       res.redirect("/"); // Redirect to your frontend on error
     }
   },
 );
+
+router.get("/me", async (req, res) => {
+  try {
+    const token = req.cookies?.token || req.headers["authorization"]?.split(" ")[1];
+    if (!token) {
+      return res.status(401).json({ message: "Authentication token is missing" });
+    }
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const user = await User.findById(decoded.id).select("-__v");
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+    res.json({ user });
+  } catch (err) {
+    res.status(401).json({ message: "Invalid or expired token" });
+  }
+});
 
 export default router;

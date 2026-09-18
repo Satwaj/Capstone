@@ -13,8 +13,11 @@ const DEFAULT_HEADERS = {
  * @returns {Promise<any>}    – parsed JSON body
  */
 export async function request(url, options = {}) {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+
   const config = {
-    headers: { ...DEFAULT_HEADERS, ...options.headers },
+    headers: { ...DEFAULT_HEADERS, ...authHeaders, ...options.headers },
     credentials: "include",   // send cookies for protected routes
     ...options,
   };

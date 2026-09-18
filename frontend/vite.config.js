@@ -64,10 +64,17 @@ export default defineConfig({
             }
           };
           proxy.on("proxyReq",   setTerminalHost);
-          proxy.on("proxyReqWs", setTerminalHost);
-          proxy.on("error", (err) =>
-            console.error("[terminal-proxy] error:", err.message)
-          );
+          proxy.on("proxyReqWs", (proxyReq, req, socket) => {
+            setTerminalHost(proxyReq, req);
+            socket?.on("error", (err) => {
+              if (err.code === "ECONNABORTED" || err.code === "ECONNRESET") return;
+              console.error("[terminal-proxy socket] error:", err.message);
+            });
+          });
+          proxy.on("error", (err, req, socket) => {
+            if (err.code === "ECONNABORTED" || err.code === "ECONNRESET") return;
+            console.error("[terminal-proxy] error:", err.message);
+          });
         },
       },
     },

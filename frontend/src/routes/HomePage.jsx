@@ -9,11 +9,26 @@
  */
 import { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { Terminal, Loader2, ArrowRight, Code2, Monitor, MessageSquare, X } from "lucide-react";
+import { Terminal, Loader2, ArrowRight, Code2, Monitor, MessageSquare, X, LogIn, LogOut } from "lucide-react";
 import { createProject, startSandbox } from "../services/sandboxApi";
 
 export default function HomePage() {
   const navigate = useNavigate();
+
+  // Auth state
+  const [token, setToken] = useState(() => localStorage.getItem("token"));
+
+  useEffect(() => {
+    const handleStorage = () => setToken(localStorage.getItem("token"));
+    window.addEventListener("storage", handleStorage);
+    setToken(localStorage.getItem("token"));
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
+
+  const handleLogout = () => {
+    localStorage.removeItem("token");
+    setToken(null);
+  };
 
   // Modal state
   const [modalOpen, setModalOpen]   = useState(false);
@@ -72,7 +87,12 @@ export default function HomePage() {
         },
       });
     } catch (err) {
-      setError(err.message || "Failed to create sandbox");
+      const errMsg = err.message || "Failed to create sandbox";
+      setError(errMsg);
+      if (errMsg.includes("401") || errMsg.includes("Authentication token")) {
+        setToken(null);
+        localStorage.removeItem("token");
+      }
     } finally {
       setLoading(false);
       setStep("");
@@ -81,6 +101,38 @@ export default function HomePage() {
 
   return (
     <div className="h-full w-full flex flex-col items-center justify-center bg-bg-deepest relative overflow-hidden">
+      {/* Top navbar */}
+      <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-8 py-4 border-b border-border-default/40 backdrop-blur-sm">
+        <div className="flex items-center gap-2 text-xs font-mono text-text-muted">
+          <Terminal className="w-4 h-4 text-text-tertiary" />
+          <span>codespace</span>
+        </div>
+        <div>
+          {token ? (
+            <div className="flex items-center gap-3">
+              <span className="flex items-center gap-1.5 text-xs text-text-secondary bg-bg-surface px-2.5 py-1 rounded-md border border-border-default">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                Signed In
+              </span>
+              <button
+                onClick={handleLogout}
+                className="flex items-center gap-1 text-xs text-text-muted hover:text-text-primary px-2.5 py-1 rounded hover:bg-bg-surface transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign out
+              </button>
+            </div>
+          ) : (
+            <a
+              href="/api/auth/google"
+              className="flex items-center gap-2 text-xs font-medium text-text-primary bg-bg-surface border border-border-default px-3 py-1.5 rounded-lg hover:border-text-secondary transition-all"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Sign in with Google
+            </a>
+          )}
+        </div>
+      </div>
       {/* Subtle grid background */}
       <div
         className="absolute inset-0 opacity-[0.03]"
@@ -190,8 +242,17 @@ export default function HomePage() {
 
               {/* Error */}
               {error && (
-                <div className="px-3 py-2 rounded-lg bg-bg-deepest border border-accent-red/30 text-accent-red text-[11px] font-mono animate-fade-in">
-                  {error}
+                <div className="flex flex-col gap-2 p-3 rounded-lg bg-bg-deepest border border-accent-red/30 text-accent-red text-[11px] font-mono animate-fade-in">
+                  <span>{error}</span>
+                  {(error.includes("401") || error.includes("Authentication token") || error.includes("sign in")) && (
+                    <a
+                      href="/api/auth/google"
+                      className="inline-flex items-center gap-1.5 text-text-primary underline hover:text-text-secondary mt-0.5"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      Sign in with Google now
+                    </a>
+                  )}
                 </div>
               )}
 
