@@ -1,0 +1,85 @@
+\documentclass[letterpaper,11pt]{article}
+
+\usepackage[margin=0.6in,top=0.5in,bottom=0.5in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{textcomp}
+
+\pagestyle{empty}
+\urlstyle{same}
+\raggedbottom
+\raggedright
+\setlength{\parindent}{0pt}
+
+% Plain, single-column, ATS-safe section headers -- no tables, no graphics.
+\titleformat{\section}
+  {\large\bfseries}
+  {}{0em}{}
+  [\vspace{-9pt}\rule{\textwidth}{0.22pt}\vspace{0.5pt}]
+\titlespacing*{\section}{0pt}{7pt}{4pt}
+
+\newcommand{\resumeItem}[1]{\item\small{#1}}
+\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=0.18in,label=\textbullet,itemsep=1.5pt,parsep=0pt,topsep=1pt]}
+\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{1pt}}
+
+\begin{document}
+
+%==================== HEADER ====================
+\begin{center}
+    {\LARGE \textbf{Satwaj Bachhav}}\\[3pt]
+    \small
+    Full-Stack Developer | MERN | Cloud \& AI\\[3pt]
+    +91 8767356345 \ $\cdot$ \
+    \href{mailto:satwajbachhav2004@gmail.com}{satwajbachhav2004@gmail.com} \ $\cdot$ \
+    \href{https://github.com/Satwaj}{github.com/Satwaj} \ $\cdot$ \
+    \href{https://www.linkedin.com/in/satwaj-bachhav-50825a281/}{linkedin.com/in/satwaj-bachhav}
+\end{center}
+
+%==================== SUMMARY ====================
+\section{Summary}
+\small
+Full-Stack Developer with hands-on experience building MERN, cloud-native, and AI-powered applications. Built and deployed a Kubernetes-based cloud IDE using microservices, Docker, Redis, RabbitMQ, and LangGraph. Strong in React, Node.js, MongoDB, REST APIs, authentication, and distributed systems.
+
+%==================== SKILLS ====================
+\section{Technical Skills}
+\small
+\textbf{Languages:} JavaScript (ES6+), TypeScript, C++, SQL, HTML5, CSS3\\
+\textbf{Frontend:} React.js, Next.js, Vite, Redux Toolkit, Tailwind CSS\\
+\textbf{Backend:} Node.js, Express.js, REST APIs, WebSockets, Socket.IO, JWT, OAuth 2.0, Passport.js, RBAC\\
+\textbf{Databases \& Messaging:} MongoDB, Mongoose, Aggregation Pipeline, Redis, RabbitMQ, Pinecone\\
+\textbf{AI / GenAI:} LangChain, LangGraph, RAG, AI Agents, Mistral AI, Gemini, Groq, Tavily Search API\\
+\textbf{DevOps \& Cloud:} Docker, Kubernetes, NGINX Ingress (API Gateway), Microservices, Skaffold, AWS (EC2, S3, ECS, ECR, EKS, IAM, ELB), CI/CD\\
+\textbf{Tools:} Git, GitHub, Postman, Cloudinary, Razorpay
+
+%==================== PROJECTS ====================
+\section{Projects}
+
+\textbf{FrontendForge -- AI-Powered Cloud Sandbox IDE} \hfill \href{https://github.com/Satwaj/Capstone}{GitHub}\\
+\textit{\small Solo Project · 2025 · React, Vite, Node.js, Express, Docker, Kubernetes, MongoDB, Redis, RabbitMQ, LangChain, LangGraph, Mistral AI, AWS S3, node-pty, NGINX Ingress}
+\resumeItemListStart
+\resumeItem{Independently architected and deployed a cloud-native browser IDE as \textbf{5 scalable microservices} (auth, sandbox provisioning, AI orchestration, routing, notifications), containerized with Docker and orchestrated on Kubernetes.}
+\resumeItem{Engineered on-demand sandbox provisioning via the Kubernetes Client API, spinning up isolated per-user pods (Vite dev server + node-pty terminal agent for a real interactive shell) in under 5 seconds, with Redis TTL-based automatic teardown after 20 minutes of inactivity, and project files persisted to AWS S3.}
+\resumeItem{Developed a LangGraph ReAct coding agent powered by Mistral AI that reads, creates, and edits project files directly inside live sandbox pods, streaming output via Server-Sent Events and triggering Vite HMR for reload-free updates.}
+\resumeItem{Designed wildcard NGINX Ingress routing and a custom WebSocket proxy for per-sandbox preview, HMR, and terminal traffic, plus an event-driven RabbitMQ pipeline decoupling login events from email notifications.}
+\resumeItem{Implemented Google OAuth 2.0 and JWT authentication with httpOnly cookies, and diagnosed and resolved multiple critical distributed-systems issues (WebSocket proxy crashes, service-selector mismatches, broken SSE handling) through independent debugging of Kubernetes, networking, and async event flows.}
+\resumeItemListEnd
+
+\textbf{Snitch -- MERN E-Commerce Platform} \hfill \href{https://snitch-nine.vercel.app}{Live Demo} · \href{https://github.com/Satwaj/Snitch}{GitHub}\\
+\textit{\small Solo Project · 2025 · React.js, Redux Toolkit, Tailwind CSS, Node.js, Express.js, MongoDB, JWT, Razorpay, Cloudinary}
+\resumeItemListStart
+\resumeItem{Built a production-ready e-commerce platform end to end, with JWT and Google OAuth 2.0 authentication, a full product catalog, cart, wishlist, checkout, and order-management flow.}
+\resumeItem{Integrated Razorpay payments with server-side signature verification to prevent tampered transactions, and designed REST APIs backed by MongoDB Aggregation Pipelines for order analytics.}
+\resumeItem{Optimized product search, filtering, sorting, and pagination for performance; managed global state with Redux Toolkit.}
+\resumeItem{Deployed and maintained the app in production (frontend on Vercel, backend on Railway) with Cloudinary handling image storage and delivery.}
+\resumeItemListEnd
+
+%==================== EDUCATION ====================
+\section{Education}
+\textbf{Matoshri College of Engineering and Research Centre, Nashik} \hfill CGPA: 8.5 / 10\\
+\textit{\small Bachelor of Engineering in Information Technology} \hfill \textit{\small Expected July 2027}
+
+\end{document}
