@@ -1,9 +1,24 @@
-import { defineConfig } from "vite";
+import { defineConfig, createLogger } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+const customLogger = createLogger();
+const loggerError = customLogger.error.bind(customLogger);
+customLogger.error = (msg, options) => {
+  if (
+    typeof msg === "string" &&
+    (msg.includes("ECONNABORTED") ||
+     msg.includes("ECONNRESET") ||
+     msg.includes("ws proxy socket error"))
+  ) {
+    return;
+  }
+  loggerError(msg, options);
+};
+
 // https://vite.dev/config/
 export default defineConfig({
+  customLogger,
   plugins: [react(), tailwindcss()],
   server: {
     host: "0.0.0.0",

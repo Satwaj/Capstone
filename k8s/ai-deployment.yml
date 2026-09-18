@@ -35,6 +35,13 @@ spec:
                 secretKeyRef:
                   name: ai-secret
                   key: MISTRAL_API_KEY
+                  optional: true
+            - name: GROQ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ai-secret
+                  key: GROQ_API_KEY
+                  optional: true
 
           livenessProbe:
             httpGet:

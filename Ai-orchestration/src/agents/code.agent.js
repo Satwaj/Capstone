@@ -1,28 +1,30 @@
 import "dotenv/config";
-import { ChatMistralAI } from "@langchain/mistralai"
-// import {
-//   ChatGroq
-// } from "@langchain/groq";
+import { ChatMistralAI } from "@langchain/mistralai";
+import { ChatGroq } from "@langchain/groq";
 
 import { listFiles, readFiles, updateFiles } from "./tools.js";
 import { createAgent } from "langchain";
 
-const mistralKey = process.env.MISTRALAI_API_KEY || process.env.MISTRAL_API_KEY;
-if (mistralKey) process.env.MISTRAL_API_KEY = mistralKey;
+let model;
 
-const model = new ChatMistralAI({
+if (process.env.GROQ_API_KEY) {
+  model = new ChatGroq({
+    model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+    temperature: 0,
+    maxTokens: 4096,
+    apiKey: process.env.GROQ_API_KEY,
+  });
+} else {
+  const mistralKey = process.env.MISTRALAI_API_KEY || process.env.MISTRAL_API_KEY;
+  if (mistralKey) process.env.MISTRAL_API_KEY = mistralKey;
+
+  model = new ChatMistralAI({
     model: "mistral-medium-latest",
     apiKey: mistralKey,
     temperature: 0.7,
     maxTokens: 4096,
-});
-
-// const model = new ChatGroq({
-//   model: "llama-3.3-70b-versatile",
-//   temperature: 0,
-//   maxTokens: 4096,
-//   apiKey: process.env.GROQ_API_KEY,
-// });
+  });
+}
 
 
 const agent = createAgent({
