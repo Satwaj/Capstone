@@ -1,5 +1,7 @@
 # FrontendForge — AI-Powered Cloud Sandbox IDE
 
+📖 **[Read the case study](https://satwaj.vercel.app/work/ai-cloud-sandbox-ide)** · 🌐 **[My portfolio](https://satwaj.vercel.app)**
+
 ![Node.js](https://img.shields.io/badge/Node.js-20-339933?logo=node.js&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)
