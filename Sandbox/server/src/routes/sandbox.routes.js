@@ -228,7 +228,10 @@ router.post("/start", rateLimit({ name: "start", limit: 20, windowSec: 600 }), a
   res.status(201).json(present(await start(project, req.user.id)));
 });
 
-router.get("/instances/:sandboxId", (req, res) => res.json(present(req.sandbox)));
+router.get("/instances/:sandboxId", async (req, res) => {
+  if (req.sandbox.status === "waiting") await Sandbox.updateOne({ _id: req.sandbox._id }, { lastSeenAt: new Date() });
+  res.json(present(req.sandbox));
+});
 
 /** The open editor calls this every minute. When the calls stop, the sandbox expires. */
 router.post("/instances/:sandboxId/heartbeat", async (req, res) => {

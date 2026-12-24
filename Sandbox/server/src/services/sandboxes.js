@@ -9,6 +9,7 @@ import { templateFiles } from "./templates.js";
 const LIFETIME_MS = (Number(process.env.SANDBOX_IDLE_MINUTES) || 20) * 60_000;
 const MAX_PER_USER = Number(process.env.MAX_SANDBOXES_PER_USER) || 1;
 const START_TIMEOUT_MS = 150_000;
+const WAIT_STEP_MS = 4000;
 const ABANDONED_MS = 150_000; // an open editor reports every minute
 
 const expiry = () => new Date(Date.now() + LIFETIME_MS);
@@ -37,11 +38,13 @@ export const present = (sandbox) => ({
 export async function start(project, userId) {
   const existing = await Sandbox.findOne({ project: project._id, active: true });
   if (existing) {
-    if (existing.status === "starting" || (await isAlive(existing._id))) return touch(existing);
+    if (["starting", "waiting"].includes(existing.status) || (await isAlive(existing._id))) return touch(existing);
     await stop(existing, { save: false });
   }
   await Project.updateOne({ _id: project._id }, { lastOpenedAt: new Date() });
 
+  // Someone who gives up waiting for one project and opens another should not stand in line twice.
+  await Sandbox.updateMany({ user: userId, active: true, status: "waiting" }, { status: "stopped", active: false });
   const mine = await Sandbox.find({ user: userId, active: true }).sort({ lastSeenAt: 1 });
   if (mine.length >= MAX_PER_USER) {
     const reused = await reuse(mine[0], project);
@@ -92,13 +95,32 @@ function inBackground(sandbox, work) {
 async function createAndFill(sandbox, project) {
   const isNew = !(await latestCheckpoint(project._id));
   const create = () => runtime.create({ sandboxId: sandbox._id, projectId: project._id, restoreFromS3: isNew });
-  await create().catch(async (error) => {
-    // The server is full. Somebody who left without closing their project makes room.
-    if (error.status !== 503 || !(await stopAbandoned(sandbox._id))) throw error;
-    await create();
-  });
+  for (;;) {
+    try {
+      await create();
+      break;
+    } catch (error) {
+      if (error.status !== 503) throw error;
+    }
+    // The server is full. Somebody who has left makes room at once; otherwise this person waits in
+    // line, and their project opens by itself.
+    if (await stopAbandoned(sandbox._id)) continue;
+    if (!(await keepWaiting(sandbox._id))) return;
+    await new Promise((resolve) => setTimeout(resolve, WAIT_STEP_MS));
+  }
+  await Sandbox.updateOne({ _id: sandbox._id, active: true }, { status: "starting" });
   await waitUntilAlive(sandbox._id);
   await fill(sandbox, project);
+}
+
+/** Stays in line for as long as the page is open. It says so each time it asks for the status. */
+async function keepWaiting(id) {
+  const waiting = await Sandbox.findOneAndUpdate(
+    { _id: id, active: true, lastSeenAt: { $gt: new Date(Date.now() - 60_000) } },
+    { status: "waiting", expiresAt: expiry() },
+  );
+  if (!waiting) await Sandbox.updateOne({ _id: id }, { status: "stopped", active: false });
+  return Boolean(waiting);
 }
 
 async function stopAbandoned(exceptId) {

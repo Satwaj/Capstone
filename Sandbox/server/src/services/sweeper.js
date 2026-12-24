@@ -23,6 +23,7 @@ async function sweep() {
 
   const running = new Set(await runtime.list());
   for (const sandbox of live) {
+    if (sandbox.status === "waiting") continue; // has no processes yet, and looks after itself
     try {
       const stuck = sandbox.status === "starting" && Date.now() - sandbox.createdAt > STUCK_MS;
       const vanished = sandbox.status === "running" && !running.has(sandbox._id);

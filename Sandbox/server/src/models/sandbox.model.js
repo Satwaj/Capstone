@@ -6,7 +6,7 @@ const sandboxSchema = new Schema(
     _id: String,
     project: { type: Schema.Types.ObjectId, required: true },
     user: { type: Schema.Types.ObjectId, required: true },
-    status: { type: String, enum: ["starting", "running", "failed", "stopped"], default: "starting" },
+    status: { type: String, enum: ["waiting", "starting", "running", "failed", "stopped"], default: "starting" },
     active: { type: Boolean, default: true },
     error: String,
     lastSeenAt: { type: Date, default: Date.now }, // the last sign of an open editor

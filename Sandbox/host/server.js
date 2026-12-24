@@ -156,7 +156,7 @@ const server = http.createServer(async (req, res) => {
     if (destination.building) await manager.makeRoomForBuild(destination.building, res);
     await proxy.web(req, res, { target: destination.target });
   } catch (error) {
-    if (!error.status) console.error(error.message);
+    if (!error.status) console.error(`${req.method} ${req.url.split("?")[0]}: ${error.message}`);
     if (error.status) return json(res, error.status, { message: error.message });
     stillStarting(req, res);
   }

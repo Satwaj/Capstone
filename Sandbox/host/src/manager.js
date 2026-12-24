@@ -1,11 +1,10 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
-const run = promisify(execFile);
 const TEMPLATE = process.env.TEMPLATE_DIR || "/opt/template";
 const AGENT = process.env.AGENT_DIR || "/opt/agent";
 const ROOT = process.env.SANDBOX_ROOT || "/var/sandboxes";
@@ -16,11 +15,43 @@ const HEAVY_LOCK = "/run/lock/heavy"; // held while installing packages or build
 // Node assumes a large machine by default. These settings trade a little speed for much less memory.
 const LEAN = ["--max-semi-space-size=2"];
 const FIRST_UID = 20000;
-const FIRST_PORT = 21000;
 const RESERVE_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+/** A port nobody is using. Never a fixed one: an old process that lingers must not answer for a new sandbox. */
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const probe = net.createServer().once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+
+/** Every process that belongs to a Linux user. */
+async function processesOf(uid) {
+  const pids = (await fs.readdir("/proc")).filter((name) => /^\d+$/.test(name));
+  const statuses = await Promise.all(pids.map((pid) => fs.readFile(`/proc/${pid}/status`, "utf8").catch(() => "")));
+  // A process that has ended but is still listed is a zombie (Z): it holds nothing any more.
+  return pids.filter((_, index) => new RegExp(`^Uid:\\s+${uid}\\b`, "m").test(statuses[index]) && !/^State:\s+Z/m.test(statuses[index])).map(Number);
+}
+
+/**
+ * Stops everything a user runs, and checks that it is gone. One pass is not enough: a process can
+ * start another one just as it is being stopped. Uses no helper program, because starting one can
+ * itself fail when memory is short.
+ */
+async function killAll(uid) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const pids = await processesOf(uid);
+    if (pids.length === 0) return;
+    for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    await sleep(100);
+  }
+  throw new Error(`Processes of user ${uid} could not be stopped`);
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -81,15 +112,19 @@ export class SandboxManager {
       id,
       slot,
       uid: FIRST_UID + slot,
-      agentPort: FIRST_PORT + slot * 2,
-      previewPort: FIRST_PORT + slot * 2 + 1,
+      token,
       home,
       dir: path.join(home, "workspace"),
       lastActive: Date.now(),
       children: new Set(),
       stopped: false,
     };
-    sandbox.started = this.prepareFiles(sandbox).then(() => { if (!sandbox.stopped) this.startProcesses(sandbox, token); });
+    sandbox.started = (async () => {
+      await killAll(sandbox.uid); // nothing from an earlier sandbox may survive into this one
+      [sandbox.agentPort, sandbox.previewPort] = await Promise.all([freePort(), freePort()]);
+      await this.prepareFiles(sandbox);
+      if (!sandbox.stopped) this.startProcesses(sandbox);
+    })();
     return sandbox;
   }
 
@@ -107,6 +142,7 @@ export class SandboxManager {
         await sandbox.started;
         await this.waitForAgent(sandbox);
         await this.callAgent(sandbox, "/token", { method: "POST", body: JSON.stringify({ token }) });
+        sandbox.token = token; // also used if the agent has to be restarted
       } catch (error) {
         await this.destroy(id);
         throw error;
@@ -126,10 +162,10 @@ export class SandboxManager {
     }
   }
 
-  callAgent({ agentPort, standbyToken }, route, options) {
+  callAgent({ agentPort, token }, route, options) {
     return fetch(`http://127.0.0.1:${agentPort}${route}`, {
       ...options,
-      headers: { Authorization: `Bearer ${standbyToken}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(20_000),
     }).then((response) => { if (!response.ok) throw new Error(`Agent returned ${response.status}`); return response; });
   }
@@ -137,9 +173,8 @@ export class SandboxManager {
   /** Starts a standby when the host is empty. During use, memory and CPU belong to the people using it. */
   async prepareStandby() {
     if (this.standby || this.size > 0) return;
-    const standbyToken = randomBytes(32).toString("base64url");
-    const sandbox = await this.launch(randomUUID(), standbyToken);
-    Object.assign(sandbox, { standbyToken, reservedUntil: 0 });
+    const sandbox = await this.launch(randomUUID(), randomBytes(32).toString("base64url"));
+    sandbox.reservedUntil = 0;
     this.standby = sandbox;
     try {
       await sandbox.started;
@@ -203,7 +238,7 @@ export class SandboxManager {
     await fs.symlink(path.join(TEMPLATE, "node_modules"), path.join(home, "node_modules"));
   }
 
-  startProcesses(sandbox, token) {
+  startProcesses(sandbox) {
     const { id, uid, dir, home, agentPort, previewPort } = sandbox;
     const base = `/s/${id}/preview/`;
     // Built from scratch, so nothing from this process's environment leaks in.
@@ -226,7 +261,7 @@ export class SandboxManager {
     });
 
     this.supervise(sandbox, () => start([...LEAN, "--max-old-space-size=64", path.join(AGENT, "server.js")], {
-      AGENT_TOKEN: token,
+      AGENT_TOKEN: sandbox.token,
       HOST: "127.0.0.1",
       PORT: String(agentPort),
       WORKSPACE_DIR: dir,
@@ -303,8 +338,8 @@ export class SandboxManager {
   async remove(sandbox) {
     sandbox.stopped = true;
     await sandbox.started?.catch(() => {});
-    // By user id, so anything started from the sandbox's terminal is stopped as well.
-    await run("pkill", ["-KILL", "-U", String(sandbox.uid)]).catch(() => {});
+    // By user, so anything started from the sandbox's terminal is stopped as well.
+    await killAll(sandbox.uid).catch((error) => console.error(error.message));
     await fs.rm(sandbox.home, { recursive: true, force: true, maxRetries: 3 });
   }
 

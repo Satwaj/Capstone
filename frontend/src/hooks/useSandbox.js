@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api.js";
 
-const POLL_MS = 700;
-const HEARTBEAT_MS = 60_000;
+const CHECK_EVERY = { starting: 1500, waiting: 5000, running: 60_000 };
 
 /** Starts the project's sandbox, waits until it is ready, then keeps it alive while the tab is open. */
 export function useSandbox(projectId) {
@@ -22,11 +21,13 @@ export function useSandbox(projectId) {
   }, [projectId, attempt]);
 
   useEffect(() => {
-    if (!id || !["starting", "running"].includes(status)) return undefined;
+    if (!id || !CHECK_EVERY[status]) return undefined;
     let failures = 0;
     const timer = setInterval(async () => {
+      // A forgotten background tab must not keep its place while somebody else is waiting.
+      if (status === "running" && document.hidden) return;
       try {
-        const next = status === "starting" ? await api.sandbox(id) : await api.heartbeat(id);
+        const next = status === "running" ? await api.heartbeat(id) : await api.sandbox(id);
         failures = 0;
         if (next.projectId !== projectId) {
           // The same sandbox now belongs to another project, opened in a different tab.
@@ -41,7 +42,7 @@ export function useSandbox(projectId) {
         if (failure.status === 410) setSandbox((current) => ({ ...current, status: "stopped" }));
         else if (failures >= 5) setError(failure.message);
       }
-    }, status === "starting" ? POLL_MS : HEARTBEAT_MS);
+    }, CHECK_EVERY[status]);
     return () => clearInterval(timer);
   }, [id, projectId, status]);
 

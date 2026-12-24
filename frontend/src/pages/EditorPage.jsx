@@ -40,6 +40,15 @@ export default function EditorPage({ session }) {
       </FullPageMessage>
     );
   }
+  if (project && sandbox?.status === "waiting") {
+    return (
+      <FullPageMessage>
+        <p className="flex items-center gap-2 text-ink"><Spinner />Someone else is using the server right now</p>
+        <p className="max-w-sm text-ink-mute">Please wait, usually 2 to 3 minutes. {project.title} opens by itself as soon as it is your turn, so keep this page open.</p>
+        <Link to="/" className="underline underline-offset-4">Back to projects</Link>
+      </FullPageMessage>
+    );
+  }
   if (!project || sandbox?.status !== "running") {
     return (
       <FullPageMessage>
