@@ -34,7 +34,7 @@ services:
     environment:
       WORKSPACE_HOST_KEY: ${WORKSPACE_HOST_KEY:-local-workspace-host-key}
       API_URL: http://app:3000
-      MAX_SANDBOXES: "2"
+      MAX_SANDBOXES: "1"
     # The same limit as Render's free plan, so running out of memory shows up here first.
     mem_limit: 512m
     memswap_limit: 512m

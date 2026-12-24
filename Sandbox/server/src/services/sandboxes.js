@@ -8,6 +8,8 @@ import { templateFiles } from "./templates.js";
 
 const LIFETIME_MS = (Number(process.env.SANDBOX_IDLE_MINUTES) || 20) * 60_000;
 const MAX_PER_USER = Number(process.env.MAX_SANDBOXES_PER_USER) || 1;
+// A small server without Kubernetes does well with one person at a time, and badly with two.
+const MAX_ACTIVE = Number(process.env.MAX_ACTIVE_SANDBOXES) || (process.env.SANDBOX_RUNTIME === "workspace" ? 1 : Infinity);
 const START_TIMEOUT_MS = 150_000;
 const WAIT_STEP_MS = 4000;
 const ABANDONED_MS = 150_000; // an open editor reports every minute
@@ -123,11 +125,13 @@ async function createAndFill(sandbox, project) {
   const isNew = !(await latestCheckpoint(project._id));
   const create = () => runtime.create({ sandboxId: sandbox._id, projectId: project._id, restoreFromS3: isNew });
   for (;;) {
-    try {
-      await create();
-      break;
-    } catch (error) {
-      if (error.status !== 503) throw error;
+    if (await admit(sandbox)) {
+      try {
+        await create();
+        break;
+      } catch (error) {
+        if (error.status !== 503) throw error;
+      }
     }
     // The server is full. Somebody who has left makes room at once; otherwise this person waits in
     // line, and their project opens by itself.
@@ -135,16 +139,45 @@ async function createAndFill(sandbox, project) {
     if (!(await keepWaiting(sandbox._id))) return;
     await new Promise((resolve) => setTimeout(resolve, WAIT_STEP_MS));
   }
-  await Sandbox.updateOne({ _id: sandbox._id, active: true }, { status: "starting" });
   await waitUntilAlive(sandbox);
   await fill(sandbox, project);
+}
+
+/**
+ * Takes a place if one is free. Checked one person at a time, so two who arrive together cannot
+ * both get the last place. Whoever has waited longest goes first.
+ */
+let admission = Promise.resolve();
+function admit(sandbox) {
+  const result = admission.then(async () => {
+    const taken = await Sandbox.countDocuments({ _id: { $ne: sandbox._id }, active: true, admitted: true });
+    if (taken >= MAX_ACTIVE) return false;
+    const earlier = await Sandbox.exists({
+      _id: { $ne: sandbox._id }, active: true, status: "waiting",
+      createdAt: { $lt: sandbox.createdAt }, lastSeenAt: { $gt: new Date(Date.now() - 30_000) },
+    });
+    if (earlier) return false;
+    const { matchedCount } = await Sandbox.updateOne({ _id: sandbox._id, active: true }, { admitted: true, status: "starting" });
+    return matchedCount > 0;
+  });
+  admission = result.catch(() => {});
+  return result;
+}
+
+/** Who else is using the server or waiting for it, not counting people who have left. */
+export async function othersActive(userId) {
+  const others = await Sandbox.find({
+    user: { $ne: userId }, active: true, lastSeenAt: { $gt: new Date(Date.now() - ABANDONED_MS) },
+  }, "status admitted").lean();
+  const using = others.filter((sandbox) => sandbox.admitted).length;
+  return { using, waiting: others.filter((sandbox) => sandbox.status === "waiting").length, busy: using >= MAX_ACTIVE };
 }
 
 /** Stays in line for as long as the page is open. It says so each time it asks for the status. */
 async function keepWaiting(id) {
   const waiting = await Sandbox.findOneAndUpdate(
     { _id: id, active: true, lastSeenAt: { $gt: new Date(Date.now() - 60_000) } },
-    { status: "waiting", expiresAt: expiry() },
+    { status: "waiting", admitted: false, expiresAt: expiry() },
   );
   if (!waiting) await Sandbox.updateOne({ _id: id }, { status: "stopped", active: false });
   return Boolean(waiting);

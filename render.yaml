@@ -23,6 +23,7 @@ services:
       - { key: SANDBOX_RUNTIME, value: workspace }
       - { key: ALLOW_GUEST_LOGIN, value: "true" }
       - { key: MAX_SANDBOXES_PER_USER, value: "1" }
+      - { key: MAX_ACTIVE_SANDBOXES, value: "1" } # one person at a time; others are asked to wait
       - { key: SANDBOX_IDLE_MINUTES, value: "10" }
       - { key: JWT_SECRET, generateValue: true }
       # Render asks for these when you create the Blueprint.

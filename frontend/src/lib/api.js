@@ -34,6 +34,7 @@ export const api = {
   guest: () => post("/api/auth/guest"),
   logout: () => post("/api/auth/logout"),
 
+  availability: () => request("/api/sandbox/availability"),
   templates: () => request("/api/sandbox/templates"),
   projects: () => request("/api/sandbox/project"),
   project: (id) => request(project(id)),

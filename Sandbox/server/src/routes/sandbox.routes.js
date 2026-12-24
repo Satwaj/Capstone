@@ -13,7 +13,7 @@ import {
 } from "../services/checkpoints.js";
 import runtime from "../runtime/index.js";
 import { deleteProject } from "../services/projects.js";
-import { present, start, stop, touch } from "../services/sandboxes.js";
+import { othersActive, present, start, stop, touch } from "../services/sandboxes.js";
 import { isTemplate, templates } from "../services/templates.js";
 
 const router = Router();
@@ -101,6 +101,12 @@ const cleanTitle = (value) => {
   return title;
 };
 
+/** Is somebody else using the server? Admins also see how many people. */
+router.get("/availability", async (req, res) => {
+  const { busy, using, waiting } = await othersActive(req.user.id);
+  res.json(req.user.admin ? { busy, using, waiting } : { busy });
+});
+
 /* Projects */
 
 router.get("/templates", (_req, res) => res.json({ templates }));
@@ -124,6 +130,9 @@ router.post("/project", rateLimit({ name: "project", limit: 30, windowSec: 3600 
   if (!isTemplate(template)) throw badRequest("Unknown template");
   if ((await Project.countDocuments({ user: req.user.id })) >= MAX_PROJECTS) {
     throw new HttpError(409, `You can have ${MAX_PROJECTS} projects. Delete one you no longer need.`);
+  }
+  if ((await othersActive(req.user.id)).busy) {
+    throw new HttpError(409, "Not yet: someone else is using Capstone right now. Please wait a few minutes and try again.");
   }
   const project = await Project.create({ user: req.user.id, title, template });
   res.status(201).json({ message: "Project created successfully", project: presentProject(project) });

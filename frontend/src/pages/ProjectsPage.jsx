@@ -5,12 +5,14 @@ import Logo from "../components/Logo.jsx";
 import PromptBox from "../components/PromptBox.jsx";
 import SaveWithGoogle from "../components/SaveWithGoogle.jsx";
 import { Button, Dialog, IconButton, Notice, Spinner, inputClass } from "../components/ui.jsx";
+import { useAvailability } from "../hooks/useAvailability.js";
 import { api } from "../lib/api.js";
 import { signInError, timeAgo, titleFrom } from "../lib/format.js";
 
 export default function ProjectsPage({ session }) {
   const [projects, setProjects] = useState(null);
   const [error, setError] = useState(signInError);
+  const { busy, using, waiting } = useAvailability({ watch: session.user.isAdmin });
   const [query, setQuery] = useState("");
   const [dialog, setDialog] = useState(null); // { type, project }
 
@@ -37,7 +39,12 @@ export default function ProjectsPage({ session }) {
         <header className="flex items-center justify-between gap-4 py-5">
           <Logo />
           <div className="flex items-center gap-2 text-sm">
-            {session.user.isAdmin && <Link to="/admin" className="mr-2 underline underline-offset-4 hover:text-ink">Admin</Link>}
+            {session.user.isAdmin && (
+              <Link to="/admin" className="mr-2 inline-flex items-center gap-2 underline underline-offset-4 hover:text-ink">
+                {using + waiting > 0 && <span className="size-2.5 rounded-full bg-warn" title={`${using} using Capstone, ${waiting} waiting`}><span className="sr-only">Someone is using Capstone. </span></span>}
+                Admin
+              </Link>
+            )}
             <span className="max-w-40 truncate">{session.user.name}</span>
             <IconButton label="Sign out" onClick={() => (session.user.isGuest && projects?.length ? setDialog({ type: "sign-out" }) : session.signOut())}><LogOut className="size-4" /></IconButton>
           </div>
@@ -45,6 +52,12 @@ export default function ProjectsPage({ session }) {
 
         <main>
           <QuickStart onError={setError} />
+          {busy && (
+            <p role="status" className="mt-4 flex items-start gap-3 rounded-md bg-raised px-4 py-3 text-sm">
+              <span className="mt-1.5 size-2.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />
+              Not yet: someone else is using Capstone right now. Please wait a few minutes. This message goes away by itself when it is free.
+            </p>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-4 pt-12 pb-4">
             <h2 className="text-lg font-semibold text-ink">Projects</h2>
             <Button onClick={() => setDialog({ type: "create" })}><Plus className="size-4" aria-hidden="true" />New project</Button>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, Search, Square, Trash2 } from "lucide-react";
 import { Button, Dialog, IconButton, Notice, Spinner, inputClass } from "../components/ui.jsx";
+import { useAvailability } from "../hooks/useAvailability.js";
 import { api } from "../lib/api.js";
 import { timeAgo } from "../lib/format.js";
 
@@ -18,14 +19,17 @@ export default function AdminPage() {
     ([list, people]) => {
       const owners = new Map(people.users.map((user) => [user.id, user]));
       setProjects(list.projects.map((project) => ({ ...project, owner: owners.get(project.owner) })));
-      setSelected(new Set());
+      // Keep the selection when the list refreshes by itself, minus anything that is gone.
+      const existing = new Set(list.projects.map((project) => project.id));
+      setSelected((current) => new Set([...current].filter((id) => existing.has(id))));
     },
     (failure) => {
       setMessage(failure.message);
       setProjects((current) => current || []);
     },
   ), []);
-  useEffect(() => { load(); }, [load]);
+  const { using, waiting } = useAvailability({ watch: true });
+  useEffect(() => { load(); }, [load, using, waiting]); // again whenever somebody arrives or leaves
 
   const ownerName = (project) => (project.owner ? project.owner.email || project.owner.name : "Deleted account");
   const text = query.trim().toLowerCase();
@@ -62,9 +66,15 @@ export default function AdminPage() {
         <header className="flex items-center gap-3 py-5">
           <Link to="/" aria-label="Back to my projects" title="Back to my projects" className="grid size-8 place-items-center rounded-md hover:bg-hover"><ArrowLeft className="size-4" /></Link>
           <h1 className="text-xl font-semibold text-ink">Admin</h1>
-          {projects && <p className="text-sm text-ink-mute">{projects.length} projects, {projects.filter((project) => project.status).length} running, {projects.filter((project) => project.published).length} published</p>}
+          {projects && <p className="text-sm text-ink-mute">{projects.length} projects, {projects.filter((project) => project.status && project.status !== "waiting").length} running, {projects.filter((project) => project.published).length} published</p>}
         </header>
 
+        {using + waiting > 0 && (
+          <p role="status" className="mb-4 flex items-center gap-3 rounded-md bg-raised px-4 py-3 text-sm">
+            <span className="size-2.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />
+            {using > 0 ? "Someone is using Capstone right now" : "Nobody is using Capstone right now"}{waiting > 0 && `, and ${waiting === 1 ? "one person is" : `${waiting} people are`} waiting`}.
+          </p>
+        )}
         {message && <div className="mb-4"><Notice onClose={() => setMessage(null)}>{message}</Notice></div>}
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <div className="relative min-w-52 flex-1 sm:max-w-xs">
@@ -93,7 +103,7 @@ export default function AdminPage() {
                     <td className="max-w-60 truncate py-2.5 pr-4">{ownerName(project)}</td>
                     <td className="py-2.5 pr-4 whitespace-nowrap">{timeAgo(project.lastOpenedAt)}</td>
                     <td className="py-2.5 pr-4 tabular-nums">{project.versions}</td>
-                    <td className="py-2.5 pr-4 whitespace-nowrap">{project.status ? <span className="text-ok">Running</span> : "Closed"}{project.published && ", published"}</td>
+                    <td className="py-2.5 pr-4 whitespace-nowrap">{project.status === "waiting" ? <span className="text-warn">Waiting</span> : project.status ? <span className="text-ok">Running</span> : "Closed"}{project.published && ", published"}</td>
                     <td className="py-1.5">
                       <span className="flex justify-end">
                         {project.status && <IconButton label={`Stop ${project.title}`} disabled={busy} onClick={() => run(() => api.adminStop(project.id))}><Square className="size-4" /></IconButton>}

@@ -8,6 +8,7 @@ const sandboxSchema = new Schema(
     user: { type: Schema.Types.ObjectId, required: true },
     status: { type: String, enum: ["waiting", "starting", "running", "failed", "stopped"], default: "starting" },
     active: { type: Boolean, default: true },
+    admitted: { type: Boolean, default: false }, // has a place on the server, instead of waiting for one
     error: String,
     lastSeenAt: { type: Date, default: Date.now }, // the last sign of an open editor
     expiresAt: { type: Date, required: true },
