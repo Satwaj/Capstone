@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Download, ExternalLink, LogOut, Pencil, Plus, Search, Square, Trash2 } from "lucide-react";
+import Logo from "../components/Logo.jsx";
 import PromptBox from "../components/PromptBox.jsx";
 import { Button, Dialog, IconButton, Notice, Spinner, inputClass } from "../components/ui.jsx";
 import { api } from "../lib/api.js";
@@ -33,7 +34,7 @@ export default function ProjectsPage({ session }) {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-5xl px-5 pb-16">
         <header className="flex items-center justify-between gap-4 py-5">
-          <span className="font-mono text-sm text-ink">Capstone</span>
+          <Logo />
           <div className="flex items-center gap-2 text-sm">
             <span className="max-w-40 truncate">{session.user.name}</span>
             <IconButton label="Sign out" onClick={session.signOut}><LogOut className="size-4" /></IconButton>

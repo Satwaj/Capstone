@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import Logo from "../components/Logo.jsx";
 import { Button, Notice } from "../components/ui.jsx";
 import { api } from "../lib/api.js";
 
@@ -29,7 +30,7 @@ export default function HomePage({ session }) {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex min-h-full max-w-5xl flex-col px-6">
-        <header className="py-6 font-mono text-sm text-ink">Capstone</header>
+        <header className="py-6"><Logo /></header>
         <main className="flex-1 py-16 sm:py-24">
           <h1 className="max-w-3xl text-4xl font-semibold tracking-tight text-ink sm:text-6xl sm:leading-[1.05]">
             Say what you want to build. Watch it run.
