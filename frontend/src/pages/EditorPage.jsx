@@ -28,7 +28,7 @@ export default function EditorPage({ session }) {
 
   useEffect(() => { api.project(projectId).then((data) => setProject(data.project), (failure) => setError(failure.message)); }, [projectId]);
 
-  const problem = error || sandboxError || (sandbox?.status === "stopped" && "This sandbox stopped after a while without activity. Your work is saved.");
+  const problem = error || sandboxError || (sandbox?.status === "stopped" && "This project was closed, either after a while without activity or because you opened another one. Your work is saved.");
   if (problem) {
     return (
       <FullPageMessage>
@@ -44,12 +44,12 @@ export default function EditorPage({ session }) {
     return (
       <FullPageMessage>
         <p className="flex items-center gap-2 text-ink"><Spinner />Starting {project?.title || "your project"}</p>
-        <p className="max-w-sm text-ink-mute">Setting up files and the preview server. The first start of the day can take about a minute.</p>
+        <p className="max-w-sm text-ink-mute">Usually a few seconds. The first visit after a quiet period can take about a minute.</p>
         <Link to="/" className="underline underline-offset-4">Back to projects</Link>
       </FullPageMessage>
     );
   }
-  return <Workspace key={sandbox.sandboxId} isGuest={session.user.isGuest} project={project} setProject={setProject} sandbox={sandbox} />;
+  return <Workspace key={`${sandbox.sandboxId}:${projectId}`} isGuest={session.user.isGuest} project={project} setProject={setProject} sandbox={sandbox} />;
 }
 
 const views = { chat: "Chat", preview: "Preview", split: "Split", design: "Design", code: "Code", history: "History" };
@@ -65,6 +65,7 @@ function Workspace({ isGuest, project, setProject, sandbox }) {
   const [publishing, setPublishing] = useState(false);
   const [historyKey, setHistoryKey] = useState(0);
   const [notice, setNotice] = useState(null);
+  const [installing, setInstalling] = useState(false);
   const projectId = project._id;
   const { saveAll, reload } = files;
   const frame = useRef(null);
@@ -73,6 +74,21 @@ function Workspace({ isGuest, project, setProject, sandbox }) {
     // Colours and font names only, so any page in the frame may receive it.
     frame.current?.contentWindow?.postMessage({ source: "capstone-studio", ...message }, "*");
   }, []);
+
+  // Extra packages are installed after the project has opened.
+  const { agent } = files;
+  useEffect(() => {
+    let timer;
+    let cancelled = false;
+    const check = async () => {
+      const { installing: busy } = await agent.status().catch(() => ({ installing: false }));
+      if (cancelled) return;
+      setInstalling(busy);
+      if (busy) timer = setTimeout(check, 2500);
+    };
+    check();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [agent]);
 
   const options = isPhone ? ["chat", "preview", "design", "code", "history"] : isWide ? ["split", "preview", "design", "code", "history"] : ["preview", "design", "code", "history"];
   const view = options.includes(chosenView) ? chosenView : options[0];
@@ -172,6 +188,7 @@ function Workspace({ isGuest, project, setProject, sandbox }) {
           <Button variant="primary" onClick={() => setPublishing(true)}>{project.published ? "Published" : "Publish"}</Button>
         </div>
       </header>
+      {installing && <p role="status" className="flex items-center gap-2 border-b border-line px-4 py-2 text-sm"><Spinner />Installing this project’s extra packages. The preview may show an error until this is done.</p>}
       {notice && <div className="p-2"><Notice onClose={() => setNotice(null)}>{notice}</Notice></div>}
 
       <div className="flex min-h-0 flex-1">

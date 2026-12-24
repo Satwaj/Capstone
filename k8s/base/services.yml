@@ -81,6 +81,8 @@ spec:
               valueFrom: { secretKeyRef: { name: app-secrets, key: JWT_SECRET, optional: false } }
             - name: MONGO_URI
               valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_URI, optional: false } }
+            - name: ADMIN_EMAILS
+              valueFrom: { secretKeyRef: { name: app-secrets, key: ADMIN_EMAILS, optional: true } }
             - name: GOOGLE_CLIENT_ID
               valueFrom: { secretKeyRef: { name: app-secrets, key: GOOGLE_CLIENT_ID, optional: true } }
             - name: GOOGLE_CLIENT_SECRET

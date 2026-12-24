@@ -29,6 +29,7 @@ services:
       - { key: MONGO_URI, sync: false }
       - { key: GROQ_API_KEY, sync: false }
       - { key: WORKSPACE_HOST_URL, sync: false } # https://capstone-workspace-xxxx.onrender.com
+      - { key: ADMIN_EMAILS, sync: false } # Google accounts that may open /admin, separated by commas
       - { key: GOOGLE_CLIENT_ID, sync: false }
       - { key: GOOGLE_CLIENT_SECRET, sync: false }
 
@@ -44,6 +45,6 @@ services:
       paths: [Sandbox/agent/**, Sandbox/host/**, Sandbox/template/**]
     envVars:
       - fromGroup: capstone-shared
-      - { key: MAX_SANDBOXES, value: "2" }
+      - { key: MAX_SANDBOXES, value: "1" } # one at a time keeps a small free server fast
       - { key: IDLE_MINUTES, value: "10" }
       - { key: API_URL, sync: false } # https://capstone-app-xxxx.onrender.com

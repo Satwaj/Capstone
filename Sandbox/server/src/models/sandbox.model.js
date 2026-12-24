@@ -9,6 +9,7 @@ const sandboxSchema = new Schema(
     status: { type: String, enum: ["starting", "running", "failed", "stopped"], default: "starting" },
     active: { type: Boolean, default: true },
     error: String,
+    lastSeenAt: { type: Date, default: Date.now }, // the last sign of an open editor
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true },

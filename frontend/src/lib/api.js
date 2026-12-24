@@ -45,6 +45,8 @@ export const api = {
   start: (projectId) => post("/api/sandbox/start", { projectId }),
   sandbox: (id) => request(`/api/sandbox/instances/${id}`),
   heartbeat: (id) => post(`/api/sandbox/instances/${id}/heartbeat`),
+  // Sent while the tab is closing, when normal requests are cut off.
+  leave: (id) => navigator.sendBeacon(`/api/sandbox/instances/${id}/leave`),
   stop: (id) => request(`/api/sandbox/instances/${id}`, { method: "DELETE" }),
 
   checkpoints: (id) => request(`${project(id)}/checkpoints`),
@@ -53,6 +55,11 @@ export const api = {
   restore: (id, checkpointId) => post(`${project(id)}/checkpoints/${checkpointId}/restore`),
   publish: (id) => post(`${project(id)}/publish`),
   unpublish: (id) => request(`${project(id)}/publish`, { method: "DELETE" }),
+
+  adminProjects: () => request("/api/sandbox/admin/projects"),
+  adminUsers: () => request("/api/auth/admin/users"),
+  adminDelete: (ids) => post("/api/sandbox/admin/projects/delete", { ids }),
+  adminStop: (id) => post(`/api/sandbox/admin/projects/${id}/stop`),
 
   models: () => request("/api/ai/models"),
   improvePrompt: (idea) => post("/api/ai/improve-prompt", { idea }),
@@ -64,6 +71,7 @@ export const api = {
 export function agentApi({ agentUrl, agentToken }) {
   const call = (path, options) => request(agentUrl + path, { ...options, headers: { Authorization: `Bearer ${agentToken}` } });
   return {
+    status: () => call("/status"),
     list: async () => (await call("/list-files")).files,
     read: async (path) => {
       const { files } = await call(`/read-files?files=${encodeURIComponent(path)}`);

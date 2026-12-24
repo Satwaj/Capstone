@@ -11,6 +11,7 @@ import { Workspace, WorkspaceError } from "./workspace.js";
  */
 export function createAgent({ root, previewUrl, token }) {
   const workspace = new Workspace(root);
+  const starter = workspace.rememberStarter();
   const app = express();
   app.disable("x-powered-by");
 
@@ -32,7 +33,7 @@ export function createAgent({ root, previewUrl, token }) {
     next();
   });
 
-  app.get("/health", (_req, res) => res.json({ status: "ok" }));
+  app.get("/health", async (_req, res) => { await starter; res.json({ status: "ok" }); });
 
   app.use((req, _res, next) => {
     const value = req.headers.authorization?.replace(/^Bearer /, "");
@@ -52,7 +53,7 @@ export function createAgent({ root, previewUrl, token }) {
     res.json({ ok: true });
   });
 
-  app.get("/status", async (_req, res) => res.json({ revision: await workspace.revision() }));
+  app.get("/status", async (_req, res) => res.json({ revision: await workspace.revision(), installing: Boolean(workspace.installing) }));
 
   app.get("/list-files", async (_req, res) => {
     res.json({ files: (await workspace.walk()).map((file) => file.path) });
@@ -98,8 +99,10 @@ export function createAgent({ root, previewUrl, token }) {
   });
 
   app.post("/restore", async (req, res) => {
-    const install = await workspace.restore(list(req.body?.files, "files"), { prune: req.body.prune !== false });
-    res.json({ install, revision: await workspace.revision() });
+    const { files = [], prune = true, reset = false } = req.body ?? {};
+    if (!reset) list(files, "files");
+    await starter; // must be remembered before the first project overwrites it
+    res.json(await workspace.restore(files, { prune, reset }));
   });
 
   app.get("/diagnostics", async (_req, res) => res.json(await workspace.diagnostics(previewUrl)));

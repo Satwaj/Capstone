@@ -155,23 +155,42 @@ export class Workspace {
     return this.collect(this.root, await this.walk());
   }
 
-  /** Makes the project match `files` exactly, then installs packages if package.json changed. */
-  async restore(files, { prune = true } = {}) {
+  /** Remembers the untouched starter project, so this sandbox can later be reused for another project. */
+  async rememberStarter() {
+    this.starter = await this.export();
+  }
+
+  /**
+   * Makes the project match `files` exactly. With `reset` it goes back to the starter project first.
+   * If package.json changed, packages are installed in the background: on a small server that takes
+   * a while, and the project can already be opened, read and edited meanwhile.
+   */
+  async restore(files, { prune = true, reset = false } = {}) {
+    await this.installing; // never two at once
     const before = (await this.read("package.json")).content;
-    if (prune) {
-      const keep = new Set(files.map((file) => file.path));
-      for (const { path: file } of await this.walk()) if (!keep.has(file)) await this.remove(file);
+    const wanted = new Map((reset ? [...(this.starter ?? []), ...files] : files).map((file) => [file.path, file]));
+    if (prune || reset) {
+      for (const { path: file } of await this.walk()) if (!wanted.has(file)) await this.remove(file);
     }
-    for (const file of files) {
+    for (const file of wanted.values()) {
       const current = await this.read(file.path);
       if (file.encoding !== "base64" && current.content === file.content) continue;
       await this.write(file.path, file.content, file.encoding);
     }
     const after = (await this.read("package.json")).content;
-    if (after && after !== before) {
-      return this.exec("npm install --no-audit --no-fund --prefer-offline", { timeout: 180_000 });
-    }
-    return null;
+    if (after && after !== before) this.install();
+    return { installing: Boolean(this.installing) };
+  }
+
+  install() {
+    this.installing = this.exec("npm install --no-audit --no-fund --prefer-offline", { timeout: 180_000 })
+      .then(async (result) => {
+        if (result.exitCode !== 0) console.error(`Package install failed: ${result.output.slice(-500)}`);
+        // Makes the open preview load again, now that its packages exist.
+        const now = new Date();
+        await fs.utimes(path.join(this.root, "index.html"), now, now).catch(() => {});
+      })
+      .finally(() => { this.installing = undefined; });
   }
 
   exec(command, { timeout = 60_000, maxOutput = 20_000 } = {}) {
@@ -205,6 +224,7 @@ export class Workspace {
 
   /** Production build with relative URLs, so the result works under any path. */
   async build() {
+    await this.installing;
     const outDir = path.join(this.root, "dist");
     // The workspace host has its own build script that needs less memory. In a pod the project's Vite is used.
     const script = process.env.BUILD_SCRIPT;
@@ -222,6 +242,7 @@ export class Workspace {
    * Finds syntax errors and bad imports in milliseconds, without a full build.
    */
   async diagnostics(previewUrl) {
+    await this.installing;
     // The preview may be restarting, for example after a build. Wait for it instead of reporting an error.
     const deadline = Date.now() + 25_000;
     while (!(await fetch(previewUrl, { signal: AbortSignal.timeout(10_000) }).then(() => true, () => false))) {

@@ -8,6 +8,7 @@ import ProjectsPage from "./pages/ProjectsPage.jsx";
 // The editor is by far the largest part, so visitors to the home page do not download it.
 const loadEditor = () => import("./pages/EditorPage.jsx");
 const EditorPage = lazy(loadEditor);
+const AdminPage = lazy(() => import("./pages/AdminPage.jsx"));
 
 export default function App() {
   const session = useSession();
@@ -29,6 +30,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={session.user ? <ProjectsPage session={session} /> : <HomePage session={session} />} />
           <Route path="/project/:projectId" element={session.user ? <EditorPage session={session} /> : <Navigate to="/" replace />} />
+          {session.user?.isAdmin && <Route path="/admin" element={<AdminPage />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>

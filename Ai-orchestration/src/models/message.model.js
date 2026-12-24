@@ -10,5 +10,6 @@ const messageSchema = new Schema({
   createdAt: { type: Date, default: Date.now },
 });
 messageSchema.index({ user: 1, project: 1, createdAt: -1 });
+messageSchema.index({ project: 1 });
 
 export default db.connection.model("message", messageSchema);

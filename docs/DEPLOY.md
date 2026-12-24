@@ -46,11 +46,15 @@ At https://console.cloud.google.com/apis/credentials create an OAuth client of t
 https://capstone-app.onrender.com/api/auth/google/callback
 ```
 
+## 5. Admin page (optional)
+
+In capstone-app, add `ADMIN_EMAILS` with the Gmail address you sign in with. After you sign in with Google, an **Admin** link appears on your projects page. It lists every project and can delete them together with their versions, chats and published sites. Nobody else can open it.
+
 ## Good to know
 
 - Free services sleep after 15 minutes without visitors. The next visit takes about a minute.
 - Work is not lost when a service sleeps. Versions are in MongoDB, and the project is restored when it is opened again.
-- The free plan has 512 MB of memory, so `MAX_SANDBOXES` is 2. On a larger plan, raise it by one for each extra 200 MB.
+- The free plan has 512 MB of memory, so `MAX_SANDBOXES` is 1: one person at a time, and opening another project takes only seconds. On a larger plan, raise it by one for each extra 200 MB.
 - Sandboxes on Render are separated by Linux users, not by containers. That suits a demo. For strangers in large numbers, use Kubernetes.
 
 ## Frontend on Vercel (optional)

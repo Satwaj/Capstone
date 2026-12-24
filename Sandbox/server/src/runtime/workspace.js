@@ -38,13 +38,13 @@ export async function create({ sandboxId }) {
   });
 }
 
-/** Asks for a sandbox that is already running. Must be quick: if the host is asleep, a normal start follows. */
+/** Asks for a sandbox that is already running. If the host is asleep, a normal start follows. */
 export async function reserve() {
   const url = process.env.WORKSPACE_HOST_URL?.replace(/\/$/, "");
   const response = await fetch(`${url}/host/sandboxes/reserve`, {
     method: "POST",
     headers: { "x-host-key": process.env.WORKSPACE_HOST_KEY },
-    signal: AbortSignal.timeout(2500),
+    signal: AbortSignal.timeout(10_000),
   });
   return response.ok ? (await response.json()).id : null;
 }

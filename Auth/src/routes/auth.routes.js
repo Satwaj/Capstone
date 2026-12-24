@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import {
-  HttpError, SESSION_COOKIE, log, notFound, rateLimit, requireAuth, serviceUrl, signSession, signTransfer, verifySession,
+  HttpError, SESSION_COOKIE, log, notFound, rateLimit, requireAdmin, requireAuth, serviceUrl, signSession, signTicket, verifySession,
 } from "@capstone/shared";
 import { sendAuthNotification } from "../config/mq.js";
 import passport, { cookieOptions, googleEnabled } from "../config/passport.js";
@@ -10,16 +10,22 @@ import User from "../models/user.model.js";
 const router = Router();
 const guestEnabled = () => process.env.ALLOW_GUEST_LOGIN === "true";
 
+/** Admins are Google accounts named in ADMIN_EMAILS. Google has verified the address, and guests never qualify. */
+const isAdmin = (user) =>
+  !user.isGuest &&
+  (process.env.ADMIN_EMAILS || "").toLowerCase().split(",").map((email) => email.trim()).filter(Boolean).includes(user.email.toLowerCase());
+
 const publicUser = (user) => ({
   id: user._id,
   name: user.name,
   email: user.isGuest ? null : user.email,
   avatar: user.avatar,
   isGuest: user.isGuest,
+  isAdmin: isAdmin(user),
 });
 
 function startSession(res, user) {
-  const { token, maxAge } = signSession(user);
+  const { token, maxAge } = signSession(user, { admin: isAdmin(user) });
   res.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
   return token;
 }
@@ -33,7 +39,7 @@ async function adoptGuest(req, user) {
   const guest = session && (await User.findOne({ _id: session.id, isGuest: true }));
   if (!guest) return;
 
-  const headers = { Authorization: `Bearer ${signTransfer(guest._id, user._id)}` };
+  const headers = { Authorization: `Bearer ${signTicket("transfer", { from: String(guest._id), to: String(user._id) })}` };
   await Promise.all(
     [`${serviceUrl("sandbox")}/api/sandbox/transfer`, `${serviceUrl("ai")}/api/ai/transfer`].map(async (url) => {
       const response = await fetch(url, { method: "POST", headers, signal: AbortSignal.timeout(20_000) });
@@ -128,7 +134,14 @@ router.post("/logout", (_req, res) => {
 router.get("/me", requireAuth, async (req, res) => {
   const user = await User.findById(req.user.id);
   if (!user) throw notFound("User not found");
+  // Adding or removing an admin takes effect on the next visit, without signing in again.
+  if (Boolean(req.user.admin) !== isAdmin(user)) startSession(res, user);
   res.json({ user: publicUser(user) });
+});
+
+router.get("/admin/users", requireAuth, requireAdmin, async (_req, res) => {
+  const users = await User.find().sort({ createdAt: -1 }).limit(2000).lean();
+  res.json({ users: users.map((user) => ({ ...publicUser(user), createdAt: user.createdAt })) });
 });
 
 export default router;

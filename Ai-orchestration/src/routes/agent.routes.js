@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { isValidObjectId } from "mongoose";
-import { HttpError, aiRequests, aiTokens, badRequest, log, rateLimit, requireAuth, requireTransfer, verifySandboxToken } from "@capstone/shared";
+import { HttpError, aiRequests, aiTokens, badRequest, log, rateLimit, requireAuth, requireTicket, verifySandboxToken } from "@capstone/shared";
 import { IMPROVE_PROMPT } from "../agents/prompts.js";
 import { availableModels } from "../config/models.js";
 import Message from "../models/message.model.js";
@@ -16,8 +16,14 @@ const loadAgent = () => (loading ??= Promise.all([import("../agents/code.agent.j
   .then(([agent, providers]) => ({ ...agent, ...providers })));
 
 /** Called by the auth service when a guest signs in with Google. */
-router.post("/transfer", requireTransfer, async (req, res) => {
-  await Message.updateMany({ user: req.transfer.from }, { user: req.transfer.to });
+router.post("/transfer", requireTicket("transfer"), async (req, res) => {
+  await Message.updateMany({ user: req.ticket.from }, { user: req.ticket.to });
+  res.status(204).end();
+});
+
+/** Called by the sandbox service when a project is deleted. */
+router.post("/purge", requireTicket("purge"), async (req, res) => {
+  await Message.deleteMany({ project: req.ticket.project });
   res.status(204).end();
 });
 

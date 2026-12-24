@@ -28,6 +28,11 @@ export function useSandbox(projectId) {
       try {
         const next = status === "starting" ? await api.sandbox(id) : await api.heartbeat(id);
         failures = 0;
+        if (next.projectId !== projectId) {
+          // The same sandbox now belongs to another project, opened in a different tab.
+          setSandbox((current) => ({ ...current, status: "stopped" }));
+          return;
+        }
         // Keep the same object while nothing important changed, so the editor is not rebuilt.
         setSandbox((current) => (current?.status === next.status ? current : next));
         if (next.status === "failed") setError(next.error);
@@ -38,6 +43,13 @@ export function useSandbox(projectId) {
       }
     }, status === "starting" ? POLL_MS : HEARTBEAT_MS);
     return () => clearInterval(timer);
+  }, [id, projectId, status]);
+
+  useEffect(() => {
+    if (!id || status !== "running") return undefined;
+    const leave = () => api.leave(id);
+    window.addEventListener("pagehide", leave);
+    return () => window.removeEventListener("pagehide", leave);
   }, [id, status]);
 
   const restart = useCallback(() => {

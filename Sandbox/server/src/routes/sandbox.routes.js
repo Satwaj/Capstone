@@ -3,14 +3,16 @@ import { Router } from "express";
 import { zipSync } from "fflate";
 import mime from "mime";
 import { isValidObjectId } from "mongoose";
-import { HttpError, agentRequest, badRequest, fillTemplate, notFound, rateLimit, requireAuth, requireTransfer, sandboxUrls } from "@capstone/shared";
+import { HttpError, agentRequest, badRequest, fillTemplate, notFound, rateLimit, requireAuth, requireTicket, sandboxUrls } from "@capstone/shared";
+import adminRouter from "./admin.routes.js";
 import { Checkpoint } from "../models/checkpoint.model.js";
 import Project from "../models/project.model.js";
 import Sandbox from "../models/sandbox.model.js";
 import {
-  compare, deleteAll, findCheckpoint, latestCheckpoint, loadFiles, readBlob, saveFiles, saveFromSandbox,
+  compare, findCheckpoint, latestCheckpoint, loadFiles, readBlob, saveFiles, saveFromSandbox,
 } from "../services/checkpoints.js";
 import runtime from "../runtime/index.js";
+import { deleteProject } from "../services/projects.js";
 import { present, start, stop, touch } from "../services/sandboxes.js";
 import { isTemplate, templates } from "../services/templates.js";
 
@@ -54,8 +56,8 @@ router.get("/public/:slug{/*path}", async (req, res) => {
 });
 
 /** Called by the auth service when a guest signs in with Google. */
-router.post("/transfer", requireTransfer, async (req, res) => {
-  const { from, to } = req.transfer;
+router.post("/transfer", requireTicket("transfer"), async (req, res) => {
+  const { from, to } = req.ticket;
   await Project.updateMany({ user: from }, { user: to });
   await Sandbox.updateMany({ user: from }, { user: to });
   res.status(204).end();
@@ -64,6 +66,7 @@ router.post("/transfer", requireTransfer, async (req, res) => {
 /* ── Everything below needs a signed-in user ─────────────────────────────── */
 
 router.use(requireAuth);
+router.use("/admin", adminRouter);
 
 router.param("projectId", async (req, _res, next, id) => {
   const project = isValidObjectId(id) && (await Project.findOne({ _id: id, user: req.user.id }));
@@ -131,10 +134,7 @@ router.patch("/project/:projectId", async (req, res) => {
 });
 
 router.delete("/project/:projectId", async (req, res) => {
-  const live = await Sandbox.findOne({ project: req.project._id, active: true });
-  if (live) await stop(live, { save: false });
-  await deleteAll(req.project._id);
-  await req.project.deleteOne();
+  await deleteProject(req.project._id);
   res.status(204).end();
 });
 
@@ -234,6 +234,12 @@ router.get("/instances/:sandboxId", (req, res) => res.json(present(req.sandbox))
 router.post("/instances/:sandboxId/heartbeat", async (req, res) => {
   if (!req.sandbox.active) throw new HttpError(410, "This sandbox has stopped");
   res.json(present(await touch(req.sandbox)));
+});
+
+/** The browser sends this when the editor's tab is closed, so the next person does not wait for nobody. */
+router.post("/instances/:sandboxId/leave", async (req, res) => {
+  await Sandbox.updateOne({ _id: req.sandbox._id, active: true }, { lastSeenAt: new Date(0), expiresAt: new Date(Date.now() + 3 * 60_000) });
+  res.status(204).end();
 });
 
 router.delete("/instances/:sandboxId", async (req, res) => {

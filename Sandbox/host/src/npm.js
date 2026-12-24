@@ -80,9 +80,13 @@ function main(args) {
 
   fs.writeFileSync(storeFile, JSON.stringify(extra, null, 2));
   const wanted = Object.keys(extra.dependencies);
-  if (wanted.length || REMOVE.has(command)) {
+  const isInstalled = (name) => {
+    const version = readJson(path.join(store, "node_modules", name, "package.json"))?.version;
+    return version && !names.length && satisfies(version, extra.dependencies[name]);
+  };
+  if (REMOVE.has(command) || !wanted.every(isInstalled)) {
     // Peer packages such as React come from the shared set, so npm must not fetch a second copy.
-    const status = install(["install", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"], { cwd: store });
+    const status = install(["install", "--prefer-offline", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"], { cwd: store });
     if (status !== 0) return status;
   }
 

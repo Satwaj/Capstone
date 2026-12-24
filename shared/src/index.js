@@ -3,7 +3,7 @@ import "dotenv/config";
 export { log } from "./log.js";
 export { HttpError, badRequest, notFound } from "./errors.js";
 export { runService } from "./service.js";
-export { requireAuth, requireTransfer, signSession, signTransfer, verifySession, SESSION_COOKIE } from "./auth.js";
+export { requireAdmin, requireAuth, requireTicket, signSession, signTicket, verifySession, SESSION_COOKIE } from "./auth.js";
 export { rateLimit } from "./rate-limit.js";
 export { createDb } from "./db.js";
 export { sandboxToken, isSandboxId, verifySandboxToken } from "./sandbox-token.js";

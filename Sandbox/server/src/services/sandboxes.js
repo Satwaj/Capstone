@@ -7,8 +7,9 @@ import { latestCheckpoint, loadFiles, saveFromSandbox } from "./checkpoints.js";
 import { templateFiles } from "./templates.js";
 
 const LIFETIME_MS = (Number(process.env.SANDBOX_IDLE_MINUTES) || 20) * 60_000;
-const MAX_PER_USER = Number(process.env.MAX_SANDBOXES_PER_USER) || 2;
+const MAX_PER_USER = Number(process.env.MAX_SANDBOXES_PER_USER) || 1;
 const START_TIMEOUT_MS = 150_000;
+const ABANDONED_MS = 150_000; // an open editor reports every minute
 
 const expiry = () => new Date(Date.now() + LIFETIME_MS);
 
@@ -28,16 +29,24 @@ export const present = (sandbox) => ({
   ...urls(sandbox._id),
 });
 
+/**
+ * Opens a project. If this person already has a sandbox running for another project, that sandbox is
+ * reused: only the files are exchanged, which takes seconds. Starting a new one means new processes,
+ * and on a small free server that takes most of a minute.
+ */
 export async function start(project, userId) {
   const existing = await Sandbox.findOne({ project: project._id, active: true });
   if (existing) {
     if (existing.status === "starting" || (await isAlive(existing._id))) return touch(existing);
     await stop(existing, { save: false });
   }
+  await Project.updateOne({ _id: project._id }, { lastOpenedAt: new Date() });
 
-  const running = await Sandbox.countDocuments({ user: userId, active: true });
-  if (running >= MAX_PER_USER) {
-    throw new HttpError(409, `You can run ${MAX_PER_USER} sandboxes at once. Stop one from your projects page first.`);
+  const mine = await Sandbox.find({ user: userId, active: true }).sort({ lastSeenAt: 1 });
+  if (mine.length >= MAX_PER_USER) {
+    const reused = await reuse(mine[0], project);
+    if (reused) return reused;
+    await stop(mine[0]);
   }
 
   const ready = await runtime.reserve?.().catch(() => null);
@@ -48,43 +57,94 @@ export async function start(project, userId) {
     if (error.code !== 11000) throw error;
     return Sandbox.findOne({ project: project._id, active: true }); // another tab got there first
   }
-  await Project.updateOne({ _id: project._id }, { lastOpenedAt: new Date() });
-
-  // Runs in the background. The browser polls the status instead of holding a request open.
-  const startedAt = Date.now();
-  const record = (outcome) => sandboxStart.observe({ outcome }, (Date.now() - startedAt) / 1000);
-  provision(sandbox, project).then(() => record("ok"), async (error) => {
-    record("failed");
-    log.error("Sandbox failed to start", { sandboxId: sandbox._id, error });
-    await runtime.destroy(sandbox._id).catch(() => {});
-    const message = error instanceof HttpError ? error.message : "The sandbox could not start. Please try again.";
-    await Sandbox.updateOne({ _id: sandbox._id }, { status: "failed", active: false, error: message });
-  });
+  inBackground(sandbox, () => createAndFill(sandbox, project));
   return sandbox;
 }
 
-async function provision(sandbox, project) {
+/** Gives a running sandbox to another project of the same person. Returns null if that is not possible. */
+async function reuse(sandbox, project) {
+  // With S3 the pod is tied to one project's folder in the bucket.
+  if (sandbox.status !== "running" || process.env.S3_BUCKET || !(await isAlive(sandbox._id))) return null;
+  await saveBeforeLeaving(sandbox);
+  const moved = await Sandbox.findOneAndUpdate(
+    { _id: sandbox._id, active: true, status: "running", project: sandbox.project },
+    { project: project._id, status: "starting", lastSeenAt: new Date(), expiresAt: expiry(), $unset: { error: 1 } },
+    { returnDocument: "after" },
+  );
+  if (!moved) return null;
+  inBackground(moved, () => fill(moved, project, { reused: true }));
+  return moved;
+}
+
+/** Runs the slow part without holding the request open. The browser follows along by asking for the status. */
+function inBackground(sandbox, work) {
+  const startedAt = Date.now();
+  const record = (outcome) => sandboxStart.observe({ outcome }, (Date.now() - startedAt) / 1000);
+  work().then(() => record("ok"), async (error) => {
+    record("failed");
+    log.error("Sandbox failed to start", { sandboxId: sandbox._id, error });
+    await runtime.destroy(sandbox._id).catch(() => {});
+    const message = error instanceof HttpError && error.status !== 502 ? error.message : "The project could not start. Please try again.";
+    await Sandbox.updateOne({ _id: sandbox._id }, { status: "failed", active: false, error: message });
+  });
+}
+
+async function createAndFill(sandbox, project) {
+  const isNew = !(await latestCheckpoint(project._id));
+  const create = () => runtime.create({ sandboxId: sandbox._id, projectId: project._id, restoreFromS3: isNew });
+  await create().catch(async (error) => {
+    // The server is full. Somebody who left without closing their project makes room.
+    if (error.status !== 503 || !(await stopAbandoned(sandbox._id))) throw error;
+    await create();
+  });
+  await waitUntilAlive(sandbox._id);
+  await fill(sandbox, project);
+}
+
+async function stopAbandoned(exceptId) {
+  const abandoned = await Sandbox.findOne({
+    _id: { $ne: exceptId }, active: true, status: "running", lastSeenAt: { $lt: new Date(Date.now() - ABANDONED_MS) },
+  }).sort({ lastSeenAt: 1 });
+  if (!abandoned) return false;
+  await stop(abandoned);
+  return true;
+}
+
+/** Puts the project's files into a running sandbox. */
+async function fill(sandbox, project, { reused = false } = {}) {
   const checkpoint = await latestCheckpoint(project._id);
-  const [files] = await Promise.all([
-    checkpoint ? loadFiles(checkpoint) : templateFiles(project.template),
-    runtime.create({ sandboxId: sandbox._id, projectId: project._id, restoreFromS3: !checkpoint }).then(() => waitUntilAlive(sandbox._id)),
-  ]);
-  if (files.length) {
-    // A checkpoint is the whole project, so extra files are removed. A starter only adds to the base.
-    await agentRequest(sandbox._id, "/restore", {
-      method: "POST",
-      body: { files, prune: Boolean(checkpoint) },
-      timeout: 200_000,
-    });
+  const files = checkpoint ? await loadFiles(checkpoint) : await templateFiles(project.template);
+  if (files.length || reused) {
+    // A checkpoint is the whole project, so extra files are removed. A starter only adds to the base,
+    // which a reused sandbox has to put back first.
+    const body = { files, prune: Boolean(checkpoint), reset: reused && !checkpoint };
+    await persistently(sandbox._id, () => agentRequest(sandbox._id, "/restore", { method: "POST", body, timeout: 60_000 }));
   }
-  const updated = await Sandbox.updateOne({ _id: sandbox._id, active: true }, { status: "running", expiresAt: expiry() });
+
+  const updated = await Sandbox.updateOne({ _id: sandbox._id, active: true }, { status: "running", lastSeenAt: new Date(), expiresAt: expiry() });
   if (updated.matchedCount === 0) return runtime.destroy(sandbox._id); // stopped while it was starting
 
   // Saved after the project opens, because nobody needs to wait for it.
   if (!checkpoint && !process.env.S3_BUCKET) {
-    await saveFromSandbox(sandbox, { label: "Project created", kind: "manual" }).catch((error) =>
+    const current = await Sandbox.findById(sandbox._id);
+    if (String(current?.project) !== String(project._id)) return undefined;
+    await saveFromSandbox(current, { label: "Project created", kind: "manual" }).catch((error) =>
       log.warn("Could not save the first version", { sandboxId: sandbox._id, reason: error.message }),
     );
+  }
+  return undefined;
+}
+
+/** Repeats a request that failed because the sandbox was briefly unreachable. Restoring files twice is harmless. */
+async function persistently(sandboxId, request) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await request();
+    } catch (error) {
+      if (attempt >= 4 || ![502, 503].includes(error.status)) throw error;
+      log.warn("Sandbox unreachable, trying again", { sandboxId, attempt });
+      await waitUntilAlive(sandboxId);
+    }
   }
 }
 
@@ -102,17 +162,18 @@ async function waitUntilAlive(id) {
 export async function touch(sandbox) {
   return Sandbox.findOneAndUpdate(
     { _id: sandbox._id, active: true },
-    { expiresAt: expiry() },
+    { expiresAt: expiry(), lastSeenAt: new Date() },
     { returnDocument: "after" },
   ).then((updated) => updated || sandbox);
 }
 
+const saveBeforeLeaving = (sandbox) =>
+  saveFromSandbox(sandbox, { label: "Autosave", kind: "auto" }).catch((error) =>
+    log.warn("Could not save before stopping", { sandboxId: sandbox._id, reason: error.message }),
+  );
+
 export async function stop(sandbox, { save = true } = {}) {
-  if (save && sandbox.status === "running") {
-    await saveFromSandbox(sandbox, { label: "Autosave", kind: "auto" }).catch((error) =>
-      log.warn("Could not save before stopping", { sandboxId: sandbox._id, reason: error.message }),
-    );
-  }
+  if (save && sandbox.status === "running") await saveBeforeLeaving(sandbox);
   await Sandbox.updateOne({ _id: sandbox._id }, { status: "stopped", active: false });
   await runtime.destroy(sandbox._id).catch((error) =>
     log.warn("Runtime cleanup failed, the sweeper will retry", { sandboxId: sandbox._id, reason: error.message }),

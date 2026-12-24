@@ -61,3 +61,13 @@ test("search finds text and rename refuses to overwrite", async () => {
   assert.deepEqual((await workspace.search("needle")).map((m) => [m.path, m.line]), [["c.js", 1]]);
   await assert.rejects(workspace.rename("c.js", "b.js"), /already exists/);
 });
+
+test("a reused sandbox goes back to the starter, without the last project's files", async () => {
+  await workspace.restore([{ path: "index.html", content: "starter" }]);
+  await workspace.rememberStarter();
+  await workspace.write("secret-of-last-project.js", "x");
+  await workspace.write("index.html", "changed");
+  await workspace.restore([{ path: "src/App.jsx", content: "next project" }], { reset: true, prune: false });
+  assert.deepEqual((await workspace.walk()).map((f) => f.path), ["index.html", "src/App.jsx"]);
+  assert.equal((await workspace.read("index.html")).content, "starter");
+});

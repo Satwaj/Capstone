@@ -114,8 +114,8 @@ export class SandboxManager {
       return;
     }
 
-    // The standby counts towards the limit, because it uses the same memory.
-    if (this.standby && this.size + 1 >= this.maxSandboxes) await this.dropStandby();
+    // Two starting at once would each take twice as long, so the unused one goes.
+    if (this.standby) await this.dropStandby();
     const sandbox = await this.launch(id, token);
     this.sandboxes.set(id, sandbox);
     try {

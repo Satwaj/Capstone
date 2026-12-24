@@ -37,6 +37,7 @@ export default function ProjectsPage({ session }) {
         <header className="flex items-center justify-between gap-4 py-5">
           <Logo />
           <div className="flex items-center gap-2 text-sm">
+            {session.user.isAdmin && <Link to="/admin" className="mr-2 underline underline-offset-4 hover:text-ink">Admin</Link>}
             <span className="max-w-40 truncate">{session.user.name}</span>
             <IconButton label="Sign out" onClick={() => (session.user.isGuest && projects?.length ? setDialog({ type: "sign-out" }) : session.signOut())}><LogOut className="size-4" /></IconButton>
           </div>
