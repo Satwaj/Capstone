@@ -1,3 +1,5 @@
+> This describes the first version of the project. For the current one, start with [README.md](README.md).
+
 # FrontendForge — AI-Powered Cloud Sandbox IDE
 
 ![Node.js](https://img.shields.io/badge/Node.js-20-339933?logo=node.js&logoColor=white)

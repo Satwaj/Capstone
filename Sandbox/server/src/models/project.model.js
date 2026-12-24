@@ -1,16 +1,20 @@
-import mongoose from "mongoose";
+import { Schema } from "mongoose";
+import { db } from "../config/db.js";
 
-const projectSchema = new mongoose.Schema({
-  user: {
-    type: mongoose.Schema.Types.ObjectId,
-    required: true,
+const projectSchema = new Schema(
+  {
+    user: { type: Schema.Types.ObjectId, required: true, index: true },
+    title: { type: String, default: "Untitled Project", trim: true, maxlength: 80 },
+    template: { type: String, default: "react" },
+    lastRevision: String,
+    lastOpenedAt: { type: Date, default: Date.now },
+    published: {
+      slug: { type: String, index: { unique: true, sparse: true } },
+      checkpoint: Schema.Types.ObjectId,
+      at: Date,
+    },
   },
-  title: {
-    type: String,
-    default: "Untitled Project",
-  },
-});
+  { timestamps: true },
+);
 
-const Project = mongoose.model("project", projectSchema);
-
-export default Project;
+export default db.connection.model("project", projectSchema);

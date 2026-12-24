@@ -1,280 +1,114 @@
-import express from 'express';
-import morgan from 'morgan';
-import fs from 'fs';
-import path from 'path';
-import {
-    Server
-} from "socket.io";
+import { timingSafeEqual } from "node:crypto";
+import http from "node:http";
+import express from "express";
+import { Server } from "socket.io";
+import { attachTerminals } from "./terminal.js";
+import { Workspace, WorkspaceError } from "./workspace.js";
 
-import http from 'http';
-import pty from 'node-pty';
-import os from 'os';
-import cors from 'cors';
+/**
+ * The agent runs next to the user's project and is the only way in from outside:
+ * a file API for the editor and AI, and a terminal over Socket.IO.
+ */
+export function createAgent({ root, previewUrl, token }) {
+  const workspace = new Workspace(root);
+  const app = express();
+  app.disable("x-powered-by");
 
+  const expected = Buffer.from(token);
+  const tokenIsValid = (value) => {
+    const actual = Buffer.from(String(value || ""));
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  };
 
-
-const WORKING_DIR = '/workspace';
-
-const app = express();
-
-const httpServer = http.createServer(app);
-
-app.use(morgan('dev'));
-
-app.use(express.json());
-app.use(express.urlencoded({
-    extended: true
-}));
-
- app.use(cors({
-     methods: ["GET", "POST", "PATCH", "DELETE"],
-     origin: "*"
- }));
-
- 
-
-const io = new Server(httpServer, {
-    cors: {
-        origin: "*",
-        methods: ["GET", "POST", "PATCH"],
-    }
-});
-
-
-
-app.use((req, res, next) => {
-    console.log(
-        `[${new Date().toISOString()}] ${req.method} ${req.url} User-Agent: ${req.headers["user-agent"]}`
-    );
+  // Any origin may call, because access depends on the token and not on cookies.
+  app.use((req, res, next) => {
+    res.set({
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, PATCH",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      "Access-Control-Max-Age": "600",
+    });
+    if (req.method === "OPTIONS") return res.status(204).end();
     next();
-});
+  });
 
-app.get('/', (req, res) => {
-    res.status(200).json({
-        message: 'Hello from sandbox agent!',
-        status: 'success',
-    });
-});
+  app.get("/health", (_req, res) => res.json({ status: "ok" }));
 
+  app.use((req, _res, next) => {
+    const value = req.headers.authorization?.replace(/^Bearer /, "");
+    next(tokenIsValid(value) ? undefined : new WorkspaceError("Invalid sandbox token", 401));
+  });
+  app.use(express.json({ limit: "20mb" }));
 
+  const list = (value, name) => {
+    if (!Array.isArray(value) || value.length === 0) throw new WorkspaceError(`"${name}" must be a non-empty array`);
+    return value;
+  };
 
-const shell = process.env.SHELL || 'bash';
+  app.get("/status", async (_req, res) => res.json({ revision: await workspace.revision() }));
 
-// Spawn the PTY process
-const ptyProcess = pty.spawn(shell, [], {
-    name: 'xterm-color',
-    cols: 80,
-    rows: 30,
-    cwd: "/workspace",
-    env: process.env
-});
+  app.get("/list-files", async (_req, res) => {
+    res.json({ files: (await workspace.walk()).map((file) => file.path) });
+  });
 
+  app.get("/read-files", async (req, res) => {
+    const files = String(req.query.files || "").split(",").filter(Boolean);
+    list(files, "files");
+    res.json({ files: await Promise.all(files.slice(0, 50).map((file) => workspace.read(file))) });
+  });
 
-ptyProcess.onData((data) => {
-    io.emit('terminal-output', data);
-});
+  app.patch("/update-files", async (req, res) => {
+    const updated = [];
+    for (const { file, content, encoding } of list(req.body?.updates, "updates")) updated.push(await workspace.write(file, content, encoding));
+    res.json({ updated });
+  });
 
-ptyProcess.onExit(({
-    exitCode,
-    signal
-}) => {
-    console.log(`PTY process exited with code: ${exitCode}, signal: ${signal}`);
-});
+  app.post("/delete-files", async (req, res) => {
+    const deleted = [];
+    for (const file of list(req.body?.files, "files")) deleted.push(await workspace.remove(file));
+    res.json({ deleted });
+  });
 
-io.on("connection", (socket) => {
-    console.log("Client connected: " + socket.id);
+  app.post("/rename-file", async (req, res) => {
+    res.json({ path: await workspace.rename(req.body?.from, req.body?.to) });
+  });
 
-    socket.on("terminal-input", (data) => {
-        ptyProcess.write(data);
-    });
+  app.post("/search", async (req, res) => {
+    const query = String(req.body?.query || "").trim();
+    if (!query) throw new WorkspaceError("Enter something to search for");
+    res.json({ matches: await workspace.search(query) });
+  });
 
-    socket.on("disconnect", () => {
-        console.log("Client disconnected: " + socket.id);
-    });
-})
+  app.post("/exec", async (req, res) => {
+    const command = String(req.body?.command || "").trim();
+    if (!command || command.length > 2000) throw new WorkspaceError("Invalid command");
+    const timeout = Math.min(Math.max(Number(req.body.timeout) || 60_000, 1000), 180_000);
+    res.json(await workspace.exec(command, { timeout }));
+  });
 
+  app.get("/export", async (_req, res) => {
+    res.json({ revision: await workspace.revision(), files: await workspace.export() });
+  });
 
-/**
- * @route GET /list-files
- * @description Lists all files in the working directory and its subdirectories. Returns a JSON object with the file paths relative to the working directory. exclude directories like node_modules, .git,dist, etc.
- * - eg. {
- *     "files": [
- *         "file1.txt",
- *         "src/file2.txt",
- *         "src/subdir/file3.txt"
- *     ]
- * }
- */
-app.get("/list-files", async (req, res) => {
+  app.post("/restore", async (req, res) => {
+    const install = await workspace.restore(list(req.body?.files, "files"), { prune: req.body.prune !== false });
+    res.json({ install, revision: await workspace.revision() });
+  });
 
-    const listFiles = async (dir, baseDir) => {
-        const entries = await fs.promises.readdir(dir, {
-            withFileTypes: true
-        });
-        const files = [];
+  app.get("/diagnostics", async (_req, res) => res.json(await workspace.diagnostics(previewUrl)));
 
-        for (const entry of entries) {
-            const fullPath = path.join(dir, entry.name);
-            const relativePath = path.relative(baseDir, fullPath);
+  app.post("/build", async (_req, res) => res.json({ files: await workspace.build() }));
 
-            // Exclude certain directories
-            if (entry.isDirectory() && ['node_modules', '.git', 'dist'].includes(entry.name)) {
-                continue;
-            }
+  app.use((_req, _res, next) => next(new WorkspaceError("Not found", 404)));
+  app.use((error, _req, res, _next) => {
+    const status = error.status || 500;
+    if (status >= 500) console.error(error);
+    res.status(status).json({ message: status >= 500 ? "Sandbox error" : error.message });
+  });
 
-            if (entry.isDirectory()) {
-                files.push(...await listFiles(fullPath, baseDir));
-            } else {
-                files.push(relativePath);
-            }
-        }
-
-        return files;
-    }
-
-    try {
-        const files = await listFiles(WORKING_DIR, WORKING_DIR);
-        res.status(200).json({
-            message: 'Files listed successfully',
-            files,
-        });
-    } catch (err) {
-        res.status(500).json({
-            message: `Error listing files: ${err.message}`,
-            status: 'error',
-        });
-    }
-
-})
-
-
-/**
- * @route GET /read-files
- * @description Reads the content of all files requested in the query parameter 'files' and returns their content as a JSON object.
- * - eg. /read-files?files=file1.txt,/src/file2.txt
- */
-app.get("/read-files", async (req, res) => {
-
-    const files = req.query.files;
-
-    if (!files) {
-        return res.status(400).json({
-            message: 'No files specified in query parameter',
-            status: 'error',
-        });
-    }
-
-    const fileList = files.split(',');
-
-    const results = await Promise.all(fileList.map(async (file) => {
-        const filePath = path.join(WORKING_DIR, file);
-        try {
-            const content = await fs.promises.readFile(filePath, 'utf-8');
-            return {
-                [filePath.replace(WORKING_DIR, '')]: content,
-            }
-        } catch (err) {
-            return {
-                [filePath.replace(WORKING_DIR, '')]: `Error reading file: ${err.message}`,
-            }
-        }
-    }));
-
-    res.status(200).json({
-        message: 'File contents',
-        files: results,
-    });
-
-})
-
-
-/**
- * @route PATCH /update-files
- * @description Updates the content of files specified in the request body. The request body should container a property 'updates' with a JSON Array of object, each object should have a 'file' property specifying the file path (relative to the working directory) and a 'content' property specifying the new content for the file.
- */
-app.patch("/update-files", async (req, res) => {
-
-    const updates = req.body.updates;
-
-    if (!updates || !Array.isArray(updates)) {
-        return res.status(400).json({
-            message: 'Invalid request body. Expected a JSON object with an "updates" property containing an array of file updates.',
-            status: 'error',
-        });
-    }
-
-    const results = await Promise.all(updates.map(async (update) => {
-        const {
-            file,
-            content
-        } = update;
-        const filePath = path.join(WORKING_DIR, file);
-        try {
-
-            console.log(path.dirname(filePath), filePath);
-
-            await fs.promises.mkdir(path.dirname(filePath), {
-                recursive: true
-            });
-            await fs.promises.writeFile(filePath, content, 'utf-8');
-            return {
-                [filePath]: 'File updated successfully',
-            }
-        } catch (err) {
-            return {
-                [filePath]: `Error updating file: ${err.message}`,
-            }
-        }
-    }));
-
-    res.status(200).json({
-        message: 'File update results',
-        results,
-    });
-})
-
-
-/**
- * @route POST /create-files
- * @description Creates new files with the content specified in the request body. The request body should contain a property 'files' with a JSON Array of objects, each object should have a 'file' property specifying the file path (relative to the working directory) and a 'content' property specifying the content for the new file.
- */
-app.post("/create-files", async (req, res) => {
-    const files = req.body.files;
-
-    if (!files || !Array.isArray(files)) {
-        return res.status(400).json({
-            message: 'Invalid request body. Expected a JSON object with a "files" property containing an array of file objects.',
-            status: 'error',
-        });
-    }
-
-    const results = await Promise.all(files.map(async (fileObj) => {
-        const {
-            file,
-            content
-        } = fileObj;
-        const filePath = path.join(WORKING_DIR, file);
-        try {
-
-            await fs.promises.mkdir(path.dirname(filePath), {
-                recursive: true
-            });
-            await fs.promises.writeFile(filePath, content, 'utf-8');
-            return {
-                [filePath]: 'File created successfully',
-            }
-        } catch (err) {
-            return {
-                [filePath]: `Error creating file: ${err.message}`,
-            }
-        }
-    }));
-
-    res.status(200).json({
-        message: 'File creation results',
-        results,
-    });
-})
-
-
-export default httpServer;
+  const server = http.createServer(app);
+  const io = new Server(server, { cors: { origin: "*" }, maxHttpBufferSize: 1e6 });
+  io.use((socket, next) => next(tokenIsValid(socket.handshake.auth?.token) ? undefined : new Error("Invalid sandbox token")));
+  attachTerminals(io, workspace.root);
+  return server;
+}

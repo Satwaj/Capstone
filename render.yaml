@@ -1,0 +1,49 @@
+# Render Blueprint: two free web services. Steps are in docs/DEPLOY.md.
+# Render cannot create containers on demand, so user code runs in `capstone-workspace`,
+# a separate service that holds no database or AI keys.
+envVarGroups:
+  - name: capstone-shared
+    envVars:
+      - key: WORKSPACE_HOST_KEY
+        generateValue: true
+
+services:
+  - type: web
+    name: capstone-app
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /_status/healthz
+    buildFilter:
+      ignoredPaths: [Sandbox/agent/**, Sandbox/host/**, Sandbox/template/**, k8s/**, docs/**, monitoring/**]
+    envVars:
+      - fromGroup: capstone-shared
+      - { key: SANDBOX_RUNTIME, value: workspace }
+      - { key: ALLOW_GUEST_LOGIN, value: "true" }
+      - { key: MAX_SANDBOXES_PER_USER, value: "1" }
+      - { key: SANDBOX_IDLE_MINUTES, value: "10" }
+      - { key: JWT_SECRET, generateValue: true }
+      # Render asks for these when you create the Blueprint.
+      - { key: MONGO_URI, sync: false }
+      - { key: GROQ_API_KEY, sync: false }
+      - { key: WORKSPACE_HOST_URL, sync: false } # https://capstone-workspace-xxxx.onrender.com
+      - { key: GOOGLE_CLIENT_ID, sync: false }
+      - { key: GOOGLE_CLIENT_SECRET, sync: false }
+
+  - type: web
+    name: capstone-workspace
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Sandbox/host/Dockerfile
+    dockerContext: ./Sandbox
+    healthCheckPath: /healthz
+    buildFilter:
+      paths: [Sandbox/agent/**, Sandbox/host/**, Sandbox/template/**]
+    envVars:
+      - fromGroup: capstone-shared
+      - { key: MAX_SANDBOXES, value: "2" }
+      - { key: IDLE_MINUTES, value: "10" }
+      - { key: API_URL, sync: false } # https://capstone-app-xxxx.onrender.com

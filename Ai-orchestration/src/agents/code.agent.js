@@ -1,53 +1,81 @@
-import "dotenv/config";
-import { ChatMistralAI } from "@langchain/mistralai";
-import { ChatGroq } from "@langchain/groq";
-
-import { listFiles, readFiles, updateFiles } from "./tools.js";
+import { agentRequest, log } from "@capstone/shared";
 import { createAgent } from "langchain";
+import { modelsFor } from "../config/models.js";
+import { projectContext } from "./context.js";
+import { finishEarly, resilientModel } from "./middleware.js";
+import { ASK_PROMPT, BUILD_PROMPT, repairPrompt } from "./prompts.js";
+import { createTools } from "./tools.js";
 
-let model;
+const MAX_REPAIRS = 2;
+const RECURSION_LIMIT = 24; // about eight model calls
 
-if (process.env.GROQ_API_KEY) {
-  model = new ChatGroq({
-    model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
-    temperature: 0,
-    maxTokens: 4096,
-    apiKey: process.env.GROQ_API_KEY,
+/** Text from a message chunk. Some providers send a string, others a list of parts. */
+export const textOf = (content) =>
+  typeof content === "string"
+    ? content
+    : (content || []).map((part) => (part.type === "text" ? part.text : "")).join("");
+
+/**
+ * Runs one request to the end. In Build mode it then compiles the project itself and,
+ * if the model left errors behind, sends them back for up to two repair rounds.
+ */
+export async function runAgent({ message, history, mode, modelId, sandboxId, emit, signal }) {
+  const models = modelsFor(modelId).map((model) => model.create());
+  const usage = { calls: 0, tokens: 0 };
+  const changed = new Set();
+  const run = { closing: null, failed: false };
+  const tools = createTools({ sandboxId, emit, signal, changed, run })[mode];
+
+  const agent = createAgent({
+    model: models[0],
+    tools,
+    systemPrompt: mode === "ask" ? ASK_PROMPT : BUILD_PROMPT,
+    middleware: [finishEarly(run), resilientModel({ models, emit, signal, usage })],
   });
-} else {
-  const mistralKey = process.env.MISTRALAI_API_KEY || process.env.MISTRAL_API_KEY;
-  if (mistralKey) process.env.MISTRAL_API_KEY = mistralKey;
 
-  model = new ChatMistralAI({
-    model: "mistral-medium-latest",
-    apiKey: mistralKey,
-    temperature: 0.7,
-    maxTokens: 4096,
-  });
+  const context = await projectContext(sandboxId, message, signal);
+  let messages = [...history, { role: "user", content: `${context}\n\nRequest: ${message}` }];
+  let reply = "";
+
+  for (let attempt = 0; ; attempt += 1) {
+    reply = "";
+    run.closing = null;
+    let state;
+    const stream = await agent.stream(
+      { messages },
+      { streamMode: ["messages", "values"], recursionLimit: RECURSION_LIMIT, signal },
+    );
+    for await (const [kind, data] of stream) {
+      if (kind === "values") {
+        state = data;
+        continue;
+      }
+      const [chunk] = data;
+      if (chunk.getType() !== "ai") continue;
+      const text = textOf(chunk.content);
+      if (text) {
+        reply += text;
+        emit({ type: "text", text });
+      }
+      // Text before a tool call is thinking out loud. Only the last message is the answer.
+      if (chunk.tool_call_chunks?.length && reply) {
+        reply = "";
+        emit({ type: "text-reset" });
+      }
+    }
+
+    if (run.closing) reply = run.closing;
+
+    if (mode === "ask" || changed.size === 0 || attempt >= MAX_REPAIRS) break;
+    const result = await agentRequest(sandboxId, "/diagnostics", { signal, timeout: 60_000 }).catch(() => null);
+    if (!result || result.ok) break;
+
+    log.info("Repairing AI output", { sandboxId, attempt: attempt + 1, errors: result.errors.length });
+    emit({ type: "repair", attempt: attempt + 1 });
+    emit({ type: "text-reset" });
+    messages = [...state.messages, { role: "user", content: repairPrompt(result.errors) }];
+  }
+
+  log.info("AI request finished", { sandboxId, mode, ...usage, files: changed.size });
+  return { reply: reply.trim(), files: [...changed], usage };
 }
-
-
-const agent = createAgent({
-  model,
-  tools: [listFiles, readFiles, updateFiles],
-
-  systemPrompt: `
-You are FrontendForge, an expert AI frontend engineer. You build and update React + Vite websites inside a sandbox.
-
-Workflow:
-1. First, call \`list_files\` to view project files if needed.
-2. Call \`update_files\` directly to create or update the necessary files (e.g. \`src/App.jsx\`, \`src/App.css\`, components) to fulfill the user's request.
-3. Do NOT get stuck calling \`list_files\` repeatedly. Once files are listed, proceed immediately to calling \`update_files\`.
-4. Provide complete, fully working code in \`update_files\`.
-5. After \`update_files\` completes, summarize what you built.
-`,
-}).withConfig({
-  recursionLimit: 20,
-});
-
-
-
-
-
-
-export default agent;

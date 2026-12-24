@@ -1,66 +1,223 @@
+import { randomBytes } from "node:crypto";
 import { Router } from "express";
-import { createPod } from "../kubernetes/pod.js";
-import { createService } from "../kubernetes/service.js";
-import { createSandboxKey } from "../config/redis.js";
-import { v7 as uuid } from "uuid";
-import { authMiddleware } from "../middlewares/auth.middleware.js";
+import { zipSync } from "fflate";
+import mime from "mime";
+import { isValidObjectId } from "mongoose";
+import { HttpError, agentRequest, badRequest, fillTemplate, notFound, rateLimit, requireAuth, sandboxUrls } from "@capstone/shared";
+import { Checkpoint } from "../models/checkpoint.model.js";
 import Project from "../models/project.model.js";
+import Sandbox from "../models/sandbox.model.js";
+import {
+  compare, deleteAll, findCheckpoint, latestCheckpoint, loadFiles, readBlob, saveFiles, saveFromSandbox,
+} from "../services/checkpoints.js";
+import { present, start, stop, touch } from "../services/sandboxes.js";
+import { isTemplate, templates } from "../services/templates.js";
 
 const router = Router();
+const MAX_PROJECTS = 30;
 
-router.post("/project", authMiddleware, async (req, res) => {
-  const { title } = req.body;
+const publishUrl = (slug) => fillTemplate(sandboxUrls().site, { slug });
 
-  const newProject = new Project({
-    user: req.user.id,
-    title,
+function presentProject(project, live) {
+  const { _id, title, template, createdAt, updatedAt, lastOpenedAt, published } = project;
+  return {
+    _id, title, template, createdAt, updatedAt, lastOpenedAt,
+    sandbox: live ? { sandboxId: live._id, status: live.status } : null,
+    published: published?.slug ? { url: publishUrl(published.slug), at: published.at } : null,
+  };
+}
+
+/* ── Published sites: public, no sign-in ─────────────────────────────────── */
+
+router.get("/public/:slug{/*path}", async (req, res) => {
+  const project = await Project.findOne({ "published.slug": String(req.params.slug) }).lean();
+  const checkpoint = project && (await Checkpoint.findById(project.published.checkpoint).lean());
+  if (!checkpoint) throw notFound("This site is not published");
+
+  const wanted = (req.params.path || []).join("/") || "index.html";
+  const find = (name) => checkpoint.files.find((file) => file.path === name);
+  // Page addresses fall back to index.html so client-side routes work. Missing assets stay 404.
+  const file = find(wanted) || (/\.\w+$/.test(wanted) ? null : find("index.html"));
+  const body = file && (await readBlob(project._id, file.hash));
+  if (!body) throw notFound("File not found");
+
+  res.set({
+    "Content-Type": mime.getType(file.path) || "application/octet-stream",
+    "Cache-Control": file.path.startsWith("assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+    "Access-Control-Allow-Origin": "*",
+    // This is somebody else's code. If opened on the API's own address, the browser treats it
+    // as a separate origin, so it can never read a signed-in user's session.
+    "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-modals",
   });
-
-  await newProject.save();
-
-  return res.status(201).json({
-    message: "Project created successfully",
-    project: newProject,
-  });
+  res.send(body);
 });
 
-router.post("/start", authMiddleware, async (req, res) => {
-  
-  const projectId = req.body.projectId;
+/* ── Everything below needs a signed-in user ─────────────────────────────── */
 
-  // Verify that the project belongs to the authenticated user
-  const project = await Project.findOne({ _id: projectId, user: req.user.id });
+router.use(requireAuth);
 
-  if (!project) {
-    return res
-      .status(404)
-      .json({ message: "Project not found or access denied" });
-  }
+router.param("projectId", async (req, _res, next, id) => {
+  const project = isValidObjectId(id) && (await Project.findOne({ _id: id, user: req.user.id }));
+  if (!project) return next(notFound("Project not found"));
+  req.project = project;
+  next();
+});
 
-  const sandboxId = uuid();
+router.param("sandboxId", async (req, _res, next, id) => {
+  const sandbox = await Sandbox.findOne({ _id: String(id), user: req.user.id });
+  if (!sandbox) return next(notFound("Sandbox not found"));
+  req.sandbox = sandbox;
+  next();
+});
 
-  await Promise.all([
-    createPod(sandboxId,projectId),
-    createService(sandboxId),
-    createSandboxKey(sandboxId),
+const liveSandbox = async (project) => {
+  const sandbox = await Sandbox.findOne({ project: project._id, active: true, status: "running" });
+  if (!sandbox) throw new HttpError(409, "Open the project first, then try again");
+  return sandbox;
+};
+
+const cleanTitle = (value) => {
+  const title = typeof value === "string" ? value.trim() : "";
+  if (!title || title.length > 80) throw badRequest("Enter a title of up to 80 characters");
+  return title;
+};
+
+/* Projects */
+
+router.get("/templates", (_req, res) => res.json({ templates }));
+
+router.get("/project", async (req, res) => {
+  const [projects, live] = await Promise.all([
+    Project.find({ user: req.user.id }).sort({ lastOpenedAt: -1 }).lean(),
+    Sandbox.find({ user: req.user.id, active: true }).lean(),
   ]);
-
-  return res.status(201).json({
-    message: "Sandbox environment created successfully",
-    sandboxId,
-    previewUrl: `http://${sandboxId}.preview.localhost`,
-    agentUrl: `http://${sandboxId}.agent.127.0.0.1.nip.io`,
-  });
-
+  const byProject = new Map(live.map((sandbox) => [String(sandbox.project), sandbox]));
+  res.json({ projects: projects.map((project) => presentProject(project, byProject.get(String(project._id)))) });
 });
 
-router.get("/project", authMiddleware, async (req, res) => {
-  const projects = await Project.find({ user: req.user.id });
+router.post("/project", rateLimit({ name: "project", limit: 30, windowSec: 3600 }), async (req, res) => {
+  const title = cleanTitle(req.body?.title);
+  const template = req.body.template || "react";
+  if (!isTemplate(template)) throw badRequest("Unknown template");
+  if ((await Project.countDocuments({ user: req.user.id })) >= MAX_PROJECTS) {
+    throw new HttpError(409, `You can have ${MAX_PROJECTS} projects. Delete one you no longer need.`);
+  }
+  const project = await Project.create({ user: req.user.id, title, template });
+  res.status(201).json({ message: "Project created successfully", project: presentProject(project) });
+});
 
-  return res.status(200).json({
-    message: "Projects retrieved successfully",
-    projects,
-  });
+router.get("/project/:projectId", async (req, res) => {
+  const live = await Sandbox.findOne({ project: req.project._id, active: true }).lean();
+  res.json({ project: presentProject(req.project, live) });
+});
+
+router.patch("/project/:projectId", async (req, res) => {
+  req.project.title = cleanTitle(req.body?.title);
+  await req.project.save();
+  res.json({ project: presentProject(req.project) });
+});
+
+router.delete("/project/:projectId", async (req, res) => {
+  const live = await Sandbox.findOne({ project: req.project._id, active: true });
+  if (live) await stop(live, { save: false });
+  await deleteAll(req.project._id);
+  await req.project.deleteOne();
+  res.status(204).end();
+});
+
+router.get("/project/:projectId/download", async (req, res) => {
+  const live = await Sandbox.findOne({ project: req.project._id, active: true, status: "running" });
+  const checkpoint = await latestCheckpoint(req.project._id);
+  const fromSandbox = live && (await agentRequest(live._id, "/export").catch(() => null));
+  const files = fromSandbox?.files || (checkpoint && (await loadFiles(checkpoint)));
+  if (!files) throw new HttpError(409, "Open the project once before downloading it");
+
+  const entries = Object.fromEntries(
+    files.map((file) => [file.path, new Uint8Array(Buffer.from(file.content, file.encoding === "base64" ? "base64" : "utf8"))]),
+  );
+  const name = req.project.title.replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "") || "project";
+  res.attachment(`${name}.zip`).type("zip").send(Buffer.from(zipSync(entries, { level: 6 })));
+});
+
+/* Checkpoints */
+
+const presentCheckpoint = ({ _id, label, kind, createdAt, files }) => ({ _id, label, kind, createdAt, fileCount: files.length });
+
+router.get("/project/:projectId/checkpoints", async (req, res) => {
+  const checkpoints = await Checkpoint.find({ project: req.project._id, kind: { $ne: "publish" } }).sort({ createdAt: -1 }).lean();
+  res.json({ checkpoints: checkpoints.map(presentCheckpoint) });
+});
+
+router.post("/project/:projectId/checkpoints", rateLimit({ name: "checkpoint", limit: 60, windowSec: 600 }), async (req, res) => {
+  const label = String(req.body?.label || "Saved version").trim().slice(0, 120);
+  const kind = req.body?.kind === "ai" ? "ai" : "manual";
+  const checkpoint = await saveFromSandbox(await liveSandbox(req.project), { label, kind });
+  res.status(201).json({ checkpoint: presentCheckpoint(checkpoint) });
+});
+
+router.get("/project/:projectId/checkpoints/:checkpointId/changes", async (req, res) => {
+  if (!isValidObjectId(req.params.checkpointId)) throw notFound("Checkpoint not found");
+  const checkpoint = await findCheckpoint(req.project._id, req.params.checkpointId);
+  const previous = await Checkpoint.findOne({
+    project: req.project._id, kind: { $ne: "publish" }, createdAt: { $lt: checkpoint.createdAt },
+  }).sort({ createdAt: -1 }).lean();
+  res.json({ changes: await compare(previous, checkpoint) });
+});
+
+router.post("/project/:projectId/checkpoints/:checkpointId/restore", async (req, res) => {
+  if (!isValidObjectId(req.params.checkpointId)) throw notFound("Checkpoint not found");
+  const checkpoint = await findCheckpoint(req.project._id, req.params.checkpointId);
+  const sandbox = await liveSandbox(req.project);
+  // Read the target first: saving the current state can prune old versions.
+  const files = await loadFiles(checkpoint);
+  await saveFromSandbox(sandbox, { label: "Before restore", kind: "manual" });
+  await agentRequest(sandbox._id, "/restore", { method: "POST", body: { files }, timeout: 200_000 });
+  await saveFromSandbox(sandbox, { label: `Restored: ${checkpoint.label}`.slice(0, 120), kind: "manual" });
+  res.json({ message: "Version restored" });
+});
+
+/* Publishing */
+
+const slugFor = (title) => {
+  const words = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  return `${words || "site"}-${randomBytes(3).toString("hex")}`;
+};
+
+router.post("/project/:projectId/publish", rateLimit({ name: "publish", limit: 10, windowSec: 600 }), async (req, res) => {
+  const sandbox = await liveSandbox(req.project);
+  const { files } = await agentRequest(sandbox._id, "/build", { method: "POST", timeout: 200_000 });
+  const checkpoint = await saveFiles(req.project._id, files, { label: "Published site", kind: "publish" });
+  req.project.published = { slug: req.project.published?.slug || slugFor(req.project.title), checkpoint: checkpoint._id, at: new Date() };
+  await req.project.save();
+  res.json({ published: presentProject(req.project).published });
+});
+
+router.delete("/project/:projectId/publish", async (req, res) => {
+  await Project.updateOne({ _id: req.project._id }, { $unset: { published: 1 } });
+  await Checkpoint.deleteMany({ project: req.project._id, kind: "publish" });
+  res.status(204).end();
+});
+
+/* Sandboxes */
+
+router.post("/start", rateLimit({ name: "start", limit: 20, windowSec: 600 }), async (req, res) => {
+  const { projectId } = req.body || {};
+  const project = isValidObjectId(projectId) && (await Project.findOne({ _id: projectId, user: req.user.id }));
+  if (!project) throw notFound("Project not found");
+  res.status(201).json(present(await start(project, req.user.id)));
+});
+
+router.get("/instances/:sandboxId", (req, res) => res.json(present(req.sandbox)));
+
+/** The open editor calls this every minute. When the calls stop, the sandbox expires. */
+router.post("/instances/:sandboxId/heartbeat", async (req, res) => {
+  if (!req.sandbox.active) throw new HttpError(410, "This sandbox has stopped");
+  res.json(present(await touch(req.sandbox)));
+});
+
+router.delete("/instances/:sandboxId", async (req, res) => {
+  if (req.sandbox.active) await stop(req.sandbox);
+  res.status(204).end();
 });
 
 export default router;

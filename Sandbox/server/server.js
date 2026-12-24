@@ -1,11 +1,4 @@
-import app from "./src/app.js"
-import connectDB from "./src/config/db.js";
+import { runService } from "@capstone/shared";
+import sandbox from "./src/index.js";
 
-
-connectDB();
-
-
-
-app.listen(3000, () => {
-  console.log("Sandbox server is running on port 3000  ")
-})
+await runService([sandbox]);

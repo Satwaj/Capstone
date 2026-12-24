@@ -1,0 +1,20 @@
+{
+  "name": "capstone",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "workspaces": [
+    "shared",
+    "gateway",
+    "Auth",
+    "Ai-orchestration",
+    "notification",
+    "Sandbox/server",
+    "Sandbox/router"
+  ],
+  "scripts": {
+    "start": "node gateway/server.js",
+    "test": "node --test \"shared/test/*.test.js\" \"Sandbox/server/test/*.test.js\" \"Ai-orchestration/test/*.test.js\"",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}

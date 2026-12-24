@@ -1,44 +1,50 @@
-/**
- * useSandbox — Manages sandbox lifecycle state.
- */
-import { useState, useCallback } from "react";
-import { startSandbox as startSandboxApi } from "../services/sandboxApi";
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../lib/api.js";
 
-export function useSandbox() {
-  const [sandboxId, setSandboxId] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState(null);
-  const [agentUrl, setAgentUrl] = useState(null);
-  const [loading, setLoading] = useState(false);
+const POLL_MS = 700;
+const HEARTBEAT_MS = 60_000;
+
+/** Starts the project's sandbox, waits until it is ready, then keeps it alive while the tab is open. */
+export function useSandbox(projectId) {
+  const [sandbox, setSandbox] = useState(null);
   const [error, setError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const id = sandbox?.sandboxId;
+  const status = sandbox?.status;
 
-  const startSandbox = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    let cancelled = false;
+    api.start(projectId).then(
+      (value) => { if (!cancelled) setSandbox(value); },
+      (failure) => { if (!cancelled) setError(failure.message); },
+    );
+    return () => { cancelled = true; };
+  }, [projectId, attempt]);
+
+  useEffect(() => {
+    if (!id || !["starting", "running"].includes(status)) return undefined;
+    let failures = 0;
+    const timer = setInterval(async () => {
+      try {
+        const next = status === "starting" ? await api.sandbox(id) : await api.heartbeat(id);
+        failures = 0;
+        // Keep the same object while nothing important changed, so the editor is not rebuilt.
+        setSandbox((current) => (current?.status === next.status ? current : next));
+        if (next.status === "failed") setError(next.error);
+      } catch (failure) {
+        failures += 1;
+        if (failure.status === 410) setSandbox((current) => ({ ...current, status: "stopped" }));
+        else if (failures >= 5) setError(failure.message);
+      }
+    }, status === "starting" ? POLL_MS : HEARTBEAT_MS);
+    return () => clearInterval(timer);
+  }, [id, status]);
+
+  const restart = useCallback(() => {
+    setSandbox(null);
     setError(null);
-
-    try {
-      const data = await startSandboxApi();
-      setSandboxId(data.sandboxId);
-      setPreviewUrl(data.previewUrl);
-      setAgentUrl(data.agentUrl);
-      return data;
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
+    setAttempt((value) => value + 1);
   }, []);
 
-  return {
-    sandboxId,
-    previewUrl,
-    agentUrl,
-    loading,
-    error,
-    startSandbox,
-    // Allow manual override (e.g. from URL params)
-    setSandboxId,
-    setPreviewUrl,
-    setAgentUrl,
-  };
+  return { sandbox, error, restart };
 }

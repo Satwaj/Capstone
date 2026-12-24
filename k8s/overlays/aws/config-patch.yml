@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: app-config, namespace: capstone }
+data:
+  PUBLIC_URL: https://app.example.com
+  ALLOW_GUEST_LOGIN: "false"
+  TEMPLATE_IMAGE: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/capstone/template:latest
+  AGENT_IMAGE: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/capstone/agent:latest
+  SYNC_AGENT_IMAGE: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/capstone/sync-agent:latest
+  PREVIEW_URL_TEMPLATE: https://{id}.preview.example.com/
+  AGENT_PUBLIC_URL_TEMPLATE: https://{id}.agent.example.com
+  PUBLISH_URL_TEMPLATE: https://{slug}.site.example.com/

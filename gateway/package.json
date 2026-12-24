@@ -1,0 +1,13 @@
+{
+  "name": "@capstone/gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@capstone/ai": "1.0.0",
+    "@capstone/auth": "1.0.0",
+    "@capstone/notification": "1.0.0",
+    "@capstone/sandbox": "1.0.0",
+    "@capstone/shared": "1.0.0"
+  }
+}

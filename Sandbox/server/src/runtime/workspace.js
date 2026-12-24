@@ -1,0 +1,47 @@
+import { HttpError, sandboxToken } from "@capstone/shared";
+
+const WAKE_MS = 120_000;
+
+/** Keeps trying while the host is starting. A free Render instance needs about a minute to wake up. */
+async function reach(url, options) {
+  const deadline = Date.now() + WAKE_MS;
+  for (;;) {
+    try {
+      const response = await fetch(url, { ...options, signal: AbortSignal.timeout(WAKE_MS) });
+      const starting = [502, 503, 504].includes(response.status) && !response.headers.get("content-type")?.includes("json");
+      if (!starting || Date.now() > deadline) return response;
+    } catch {
+      if (Date.now() > deadline) throw new HttpError(503, "The sandbox server is not responding. Please try again in a minute.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
+
+async function call(path, options = {}) {
+  const url = process.env.WORKSPACE_HOST_URL?.replace(/\/$/, "");
+  if (!url || !process.env.WORKSPACE_HOST_KEY) {
+    throw new Error("WORKSPACE_HOST_URL and WORKSPACE_HOST_KEY are required for the workspace runtime");
+  }
+  const response = await reach(url + path, {
+    ...options,
+    headers: { "Content-Type": "application/json", "x-host-key": process.env.WORKSPACE_HOST_KEY },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new HttpError(response.status, body.message || `Workspace host returned ${response.status}`);
+  return body;
+}
+
+export async function create({ sandboxId }) {
+  await call("/host/sandboxes", {
+    method: "POST",
+    body: JSON.stringify({ id: sandboxId, token: sandboxToken(sandboxId) }),
+  });
+}
+
+export async function destroy(sandboxId) {
+  await call(`/host/sandboxes/${sandboxId}`, { method: "DELETE" });
+}
+
+export async function list() {
+  return (await call("/host/sandboxes")).sandboxes.map((sandbox) => sandbox.id);
+}

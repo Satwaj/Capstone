@@ -1,6 +1,16 @@
 node_modules/
+.old-node-modules/
+dist/
 .env
+.env.*
+!.env.example
 secrets.env
 secrets.yml
 k8s/secrets.yml
 rendered.yaml
+*.tar
+*.log
+debug.txt
+*.stackdump
+.PVS-Studio/
+--grace-period=0

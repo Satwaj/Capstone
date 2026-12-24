@@ -1,0 +1,27 @@
+# Amazon EKS. Replace 123456789012, the region and example.com, then follow docs/AWS.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../../cluster
+images:
+  - name: backend
+    newName: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/capstone/backend
+    newTag: latest
+secretGenerator:
+  - name: app-secrets
+    namespace: capstone
+    envs: [secrets.env]
+patches:
+  - path: config-patch.yml
+  - target: { kind: Ingress, name: capstone }
+    patch: |
+      - { op: replace, path: /spec/rules/0/host, value: app.example.com }
+      - { op: replace, path: /spec/rules/1/host, value: "*.preview.example.com" }
+      - { op: replace, path: /spec/rules/2/host, value: "*.agent.example.com" }
+      - { op: replace, path: /spec/rules/3/host, value: "*.site.example.com" }
+      - op: add
+        path: /spec/tls
+        value:
+          - secretName: capstone-tls
+            hosts: [app.example.com, "*.preview.example.com", "*.agent.example.com", "*.site.example.com"]

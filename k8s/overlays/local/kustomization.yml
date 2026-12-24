@@ -1,0 +1,15 @@
+# One command on a laptop, with its own database:  kubectl apply -k k8s/overlays/local
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../../cluster
+  - data.yml
+secretGenerator:
+  - name: app-secrets
+    namespace: capstone
+    envs: [secrets.env]
+patches:
+  - target: { kind: ConfigMap, name: app-config }
+    patch: |
+      - { op: add, path: /data/REDIS_URL, value: "redis://redis:6379" }

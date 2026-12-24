@@ -1,25 +1,11 @@
-FROM node:20-bullseye
-
-# Install build dependencies for native modules (node-pty)
-# 'make', 'g++', and 'python3' are required for node-gyp to compile C++ code
-RUN apt-get update && apt-get install -y \
-  python3 \
-  make \
-  g++ \
-  && rm -rf /var/lib/apt/lists/*
-
-  
+FROM node:24-bookworm-slim
+# Same line as Sandbox/host/Dockerfile, so both images share this layer.
+RUN apt-get update && apt-get install -y --no-install-recommends procps git ca-certificates tini && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-
+RUN mkdir /workspace && chown node:node /workspace
 COPY package*.json ./
-
-RUN npm install
-
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY . .
-
+USER node
 EXPOSE 3000
-
-RUN mkdir /workspace
-
 CMD ["node", "server.js"]
-

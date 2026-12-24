@@ -1,0 +1,53 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-manager
+  namespace: sandboxes
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-manager
+  namespace: sandboxes
+subjects:
+  - { kind: ServiceAccount, name: sandbox-manager, namespace: capstone }
+roleRef: { kind: Role, name: sandbox-manager, apiGroup: rbac.authorization.k8s.io }
+---
+# A ceiling for all sandboxes together, so they cannot starve the application.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandboxes
+  namespace: sandboxes
+spec:
+  hard:
+    pods: "20"
+    requests.cpu: "8"
+    requests.memory: 12Gi
+---
+# Only our own services can reach a sandbox. Sandboxes can use the internet, for example to
+# install packages, but not each other, the cluster, or the cloud provider's metadata address.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate-sandboxes
+  namespace: sandboxes
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: capstone } }
+          podSelector:
+            matchExpressions: [{ key: app, operator: In, values: [router, sandbox, ai] }]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]

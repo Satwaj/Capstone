@@ -1,84 +1,87 @@
+import { randomUUID } from "node:crypto";
 import { Router } from "express";
-import User from "../models/user.model.js";
-import passport from "passport";
+import { HttpError, SESSION_COOKIE, log, notFound, rateLimit, requireAuth, signSession } from "@capstone/shared";
 import { sendAuthNotification } from "../config/mq.js";
-import jwt from "jsonwebtoken";
+import passport, { cookieOptions, googleEnabled } from "../config/passport.js";
+import User from "../models/user.model.js";
 
 const router = Router();
+const guestEnabled = () => process.env.ALLOW_GUEST_LOGIN === "true";
 
-router.get(
-  "/google",
-  passport.authenticate("google", {
-    session: false,
-    scope: ["profile", "email"],
-  }),
-);
+const publicUser = (user) => ({
+  id: user._id,
+  name: user.name,
+  email: user.isGuest ? null : user.email,
+  avatar: user.avatar,
+  isGuest: user.isGuest,
+});
 
-router.get(
-  "/google/callback",
-  passport.authenticate("google", {
-    session: false,
-    failureRedirect: "/",
-  }),
-  async (req, res) => {
-    try {
-      const { id, displayName, emails, photos } = req.user;
-      let user = await User.findOne({ googleId: id });
+function startSession(res, user) {
+  const { token, maxAge } = signSession(user);
+  res.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge });
+  return token;
+}
 
-      if (!user) {
-        user = new User({
-          googleId: id,
-          email: emails[0].value,
-          name: displayName,
-          avatar: photos[0].value,
-        });
-        await user.save();
-      }
+const requireGoogle = (_req, _res, next) =>
+  next(googleEnabled ? undefined : new HttpError(503, "Google sign-in is not configured"));
 
-      await sendAuthNotification({
-        userId: user._id,
-        action: "google_login",
-        timestamp: new Date(),
-        email: emails[0].value,
-      });
+router.get("/providers", (_req, res) => {
+  res.json({ google: googleEnabled, guest: guestEnabled() });
+});
 
-      // Generate JWT token
-      const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, {
-        expiresIn: "1h",
-      });
+router.get("/google", requireGoogle, passport.authenticate("google", { session: false, scope: ["profile", "email"] }));
 
-      // Set token in cookie
-      res.cookie("token", token, {
-        httpOnly: true, // JS can't read it — XSS protection
-        secure: false, // only sent over HTTPS
-        sameSite: "lax", // allow cross-site (iframes, different subdomains)
-        // domain: ".cryboy.in", // works across all *.cryboy.in subdomains
-        maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-      });
-      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
-      res.redirect(`${frontendUrl}?token=${token}`);
-    } catch (err) {
-      console.error("Error during Google authentication:", err);
-      res.redirect("/"); // Redirect to your frontend on error
+router.get("/google/callback", requireGoogle, (req, res, next) => {
+  passport.authenticate("google", { session: false }, async (error, profile) => {
+    if (error || !profile) {
+      log.warn("Google sign-in failed", { reason: error?.message || "denied or expired" });
+      return res.redirect("/?error=signin");
     }
+    try {
+      const email = profile.emails?.[0]?.value;
+      if (!email) return res.redirect("/?error=signin");
+
+      const user = await User.findOneAndUpdate(
+        { googleId: profile.id },
+        { $set: { email, name: profile.displayName || email, avatar: profile.photos?.[0]?.value } },
+        { upsert: true, returnDocument: "after" },
+      );
+      sendAuthNotification({ userId: user._id, action: "google_login", timestamp: new Date(), email });
+      startSession(res, user);
+      res.redirect("/");
+    } catch (failure) {
+      next(failure);
+    }
+  })(req, res, next);
+});
+
+/** One-click demo account, so anyone reviewing the project can try it without Google. */
+router.post(
+  "/guest",
+  rateLimit({ name: "guest", limit: Number(process.env.GUEST_LIMIT_PER_HOUR) || 10, windowSec: 3600, key: (req) => req.ip }),
+  async (_req, res) => {
+    if (!guestEnabled()) throw new HttpError(403, "Guest access is turned off");
+    const id = randomUUID();
+    const user = await User.create({
+      googleId: `guest:${id}`,
+      email: `${id}@guest.invalid`,
+      name: `Guest ${id.slice(0, 4)}`,
+      isGuest: true,
+    });
+    const token = startSession(res, user);
+    res.status(201).json({ user: publicUser(user), token });
   },
 );
 
-router.get("/me", async (req, res) => {
-  try {
-    const token = req.cookies?.token || req.headers["authorization"]?.split(" ")[1];
-    if (!token) {
-      return res.status(401).json({ message: "Authentication token is missing" });
-    }
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.id).select("-__v");
-    if (!user) {
-      return res.status(404).json({ message: "User not found" });
-    }
-    res.json({ user });
-  } catch (err) {
-    res.status(401).json({ message: "Invalid or expired token" });
-  }
+router.post("/logout", (_req, res) => {
+  res.clearCookie(SESSION_COOKIE, cookieOptions());
+  res.status(204).end();
+});
+
+router.get("/me", requireAuth, async (req, res) => {
+  const user = await User.findById(req.user.id);
+  if (!user) throw notFound("User not found");
+  res.json({ user: publicUser(user) });
 });
 
 export default router;

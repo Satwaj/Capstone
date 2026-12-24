@@ -1,0 +1,5 @@
+# The sandbox service may create and delete pods, but only in the `sandboxes` namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-manager

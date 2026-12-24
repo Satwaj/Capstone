@@ -1,0 +1,14 @@
+groups:
+  - name: capstone
+    rules:
+      - alert: ServiceDown
+        expr: up{job="capstone"} == 0
+        for: 2m
+        annotations: { summary: "The API has not answered for two minutes" }
+      - alert: HighErrorRate
+        expr: sum(rate(http_request_duration_seconds_count{status=~"5.."}[5m])) / sum(rate(http_request_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        annotations: { summary: "More than 5% of requests are failing" }
+      - alert: SandboxStartFailing
+        expr: increase(sandbox_start_seconds_count{outcome="failed"}[10m]) > 3
+        annotations: { summary: "Several sandboxes failed to start" }

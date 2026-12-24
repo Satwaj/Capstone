@@ -1,0 +1,334 @@
+# Every backend service uses the same image and starts a different entry point.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: web }
+  template:
+    metadata:
+      labels: { app: web }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: web
+          image: backend
+          imagePullPolicy: IfNotPresent
+          command: ["node", "gateway/web.js"]
+          ports: [{ containerPort: 3000 }]
+          envFrom: [{ configMapRef: { name: app-config } }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /_status/readyz, port: 3000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /_status/healthz, port: 3000 }
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 192Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-service
+spec:
+  selector: { app: web }
+  ports: [{ port: 80, targetPort: 3000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: auth }
+  template:
+    metadata:
+      labels: { app: auth }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: auth
+          image: backend
+          imagePullPolicy: IfNotPresent
+          command: ["node", "Auth/server.js"]
+          ports: [{ containerPort: 3000 }]
+          envFrom: [{ configMapRef: { name: app-config } }]
+          env:
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: app-secrets, key: JWT_SECRET, optional: false } }
+            - name: MONGO_URI
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_URI, optional: false } }
+            - name: GOOGLE_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: app-secrets, key: GOOGLE_CLIENT_ID, optional: true } }
+            - name: GOOGLE_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: app-secrets, key: GOOGLE_CLIENT_SECRET, optional: true } }
+            - name: RABBITMQ_URL
+              valueFrom: { secretKeyRef: { name: app-secrets, key: RABBITMQ_URL, optional: true } }
+            - name: METRICS_TOKEN
+              valueFrom: { secretKeyRef: { name: app-secrets, key: METRICS_TOKEN, optional: true } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /_status/readyz, port: 3000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /_status/healthz, port: 3000 }
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth-service
+spec:
+  selector: { app: auth }
+  ports: [{ port: 80, targetPort: 3000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: ai }
+  template:
+    metadata:
+      labels: { app: ai }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: ai
+          image: backend
+          imagePullPolicy: IfNotPresent
+          command: ["node", "Ai-orchestration/server.js"]
+          ports: [{ containerPort: 3000 }]
+          envFrom: [{ configMapRef: { name: app-config } }]
+          env:
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: app-secrets, key: JWT_SECRET, optional: false } }
+            - name: MONGO_URI
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_URI, optional: false } }
+            - name: GROQ_API_KEY
+              valueFrom: { secretKeyRef: { name: app-secrets, key: GROQ_API_KEY, optional: true } }
+            - name: METRICS_TOKEN
+              valueFrom: { secretKeyRef: { name: app-secrets, key: METRICS_TOKEN, optional: true } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /_status/readyz, port: 3000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /_status/healthz, port: 3000 }
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 100m, memory: 160Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-service
+spec:
+  selector: { app: ai }
+  ports: [{ port: 80, targetPort: 3000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox
+spec:
+  replicas: 1
+  # Only one at a time: it queues checkpoint writes in memory and runs the cleanup loop.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: sandbox }
+  template:
+    metadata:
+      labels: { app: sandbox }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+    spec:
+      serviceAccountName: sandbox-manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: sandbox
+          image: backend
+          imagePullPolicy: IfNotPresent
+          command: ["node", "Sandbox/server/server.js"]
+          ports: [{ containerPort: 3000 }]
+          envFrom: [{ configMapRef: { name: app-config } }]
+          env:
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: app-secrets, key: JWT_SECRET, optional: false } }
+            - name: MONGO_URI
+              valueFrom: { secretKeyRef: { name: app-secrets, key: MONGO_URI, optional: false } }
+            - name: METRICS_TOKEN
+              valueFrom: { secretKeyRef: { name: app-secrets, key: METRICS_TOKEN, optional: true } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /_status/readyz, port: 3000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /_status/healthz, port: 3000 }
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 100m, memory: 160Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-service
+spec:
+  selector: { app: sandbox }
+  ports: [{ port: 80, targetPort: 3000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: router
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: router }
+  template:
+    metadata:
+      labels: { app: router }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: router
+          image: backend
+          imagePullPolicy: IfNotPresent
+          command: ["node", "Sandbox/router/server.js"]
+          ports: [{ containerPort: 3000 }]
+          envFrom: [{ configMapRef: { name: app-config } }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /_status/healthz, port: 3000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /_status/healthz, port: 3000 }
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: router-service
+spec:
+  selector: { app: router }
+  ports: [{ port: 80, targetPort: 3000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: notification }
+  template:
+    metadata:
+      labels: { app: notification }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: notification
+          image: backend
+          imagePullPolicy: IfNotPresent
+          command: ["node", "notification/server.js"]
+          ports: [{ containerPort: 3000 }]
+          envFrom: [{ configMapRef: { name: app-config } }]
+          env:
+            - name: RABBITMQ_URL
+              valueFrom: { secretKeyRef: { name: app-secrets, key: RABBITMQ_URL, optional: true } }
+            - name: EMAIL_USER
+              valueFrom: { secretKeyRef: { name: app-secrets, key: EMAIL_USER, optional: true } }
+            - name: GOOGLE_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: app-secrets, key: GOOGLE_CLIENT_ID, optional: true } }
+            - name: GOOGLE_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: app-secrets, key: GOOGLE_CLIENT_SECRET, optional: true } }
+            - name: GOOGLE_REFRESH_TOKEN
+              valueFrom: { secretKeyRef: { name: app-secrets, key: GOOGLE_REFRESH_TOKEN, optional: true } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /_status/readyz, port: 3000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /_status/healthz, port: 3000 }
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 25m, memory: 96Mi }
+            limits: { memory: 192Mi }

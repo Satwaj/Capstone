@@ -1,88 +1,160 @@
-import axios from 'axios';
-import {
-  tool
-} from "langchain"
+import { agentRequest } from "@capstone/shared";
+import { tool } from "langchain";
 import * as z from "zod";
+import { isPlaceholder } from "./middleware.js";
 
+const MAX_READ = 9000; // characters per file
 
-const getProjectId = (config) => {
-  const projectId = config?.context?.projectId || config?.configurable?.projectId || config?.configurable?.context?.projectId;
-  if (!projectId) {
-    throw new Error("projectId is required in request body / tool config context.");
+const quote = (value) => (value.length > 60 ? `${value.slice(0, 57)}...` : value);
+
+/**
+ * Applies search-and-replace edits in order. Each old_text must appear exactly once, so an edit
+ * can never land in the wrong place unnoticed. If any edit fails, none of them are applied.
+ */
+export function applyEdits(content, edits) {
+  let result = content;
+  for (const [index, { old_text: oldText, new_text: newText }] of edits.entries()) {
+    const label = edits.length > 1 ? `Edit ${index + 1}: ` : "";
+    if (!oldText) return { error: `${label}old_text must not be empty` };
+    const count = result.split(oldText).length - 1;
+    if (count === 0) return { error: `${label}old_text was not found, so nothing was saved. Read the file and copy the text exactly.` };
+    if (count > 1) return { error: `${label}old_text appears ${count} times, so nothing was saved. Include more surrounding text.` };
+    // A function, so "$&" and similar in the new code are not treated as patterns.
+    result = result.replace(oldText, () => newText);
   }
-  return projectId;
-};
+  return { content: result };
+}
 
+/**
+ * Tools for one request. `emit` reports progress to the browser and `changed`
+ * collects the paths that were touched.
+ */
+export function createTools({ sandboxId, emit, signal, changed, run: progress }) {
+  const closing = z.string().optional().describe("If this call completes the request, one or two sentences telling the user what changed. The run then ends.");
+  const finish = (message) => { if (message?.trim()) progress.closing = message.trim(); };
 
-export const listFiles = tool(
-  async ({}, config ) => {
+  const call = (path, options) => agentRequest(sandboxId, path, { signal, ...options });
 
-    const writer = config.writer
+  /** Shows a step in the chat, and returns failures to the model as text so it can recover. */
+  const define = (name, description, schema, describe, run) =>
+    tool(
+      async (input) => {
+        const id = crypto.randomUUID();
+        emit({ type: "step", id, tool: name, label: describe(input), status: "running" });
+        try {
+          const result = await run(input);
+          emit({ type: "step", id, status: "done" });
+          return typeof result === "string" ? result : JSON.stringify(result);
+        } catch (error) {
+          if (signal.aborted) throw error;
+          progress.failed = true;
+          emit({ type: "step", id, status: "failed" });
+          return `Error: ${error.message}`;
+        }
+      },
+      { name, description, schema },
+    );
 
-    writer("Listing files in the project directory...\n");
+  const readFiles = define(
+    "read_files",
+    "Read files. For a long file, from_line skips ahead.",
+    z.object({ paths: z.array(z.string()).min(1).max(6), from_line: z.number().int().optional() }),
+    ({ paths }) => `Read ${paths.join(", ")}`,
+    async ({ paths, from_line: fromLine = 1 }) => {
+      const { files } = await call(`/read-files?files=${encodeURIComponent(paths.join(","))}`);
+      return files
+        .map((file) => {
+          const body = file.error ? `[${file.error}]` : file.binary ? "[binary file]" : file.content;
+          const rest = fromLine > 1 ? body.split("\n").slice(fromLine - 1).join("\n") : body;
+          if (rest.length <= MAX_READ) return `<file path="${file.path}">\n${rest}\n</file>`;
+          const part = rest.slice(0, MAX_READ);
+          return `<file path="${file.path}">\n${part}\n</file>\n[continues: use from_line ${fromLine + part.split("\n").length - 1}]`;
+        })
+        .join("\n");
+    },
+  );
 
-    const projectId = getProjectId(config);
-    const response = await axios.get(`http://sandbox-service-${projectId}:3000/list-files`);
+  const searchCode = define(
+    "search_code",
+    "Find text in all files.",
+    z.object({ query: z.string().min(1) }),
+    ({ query }) => `Searched for "${quote(query)}"`,
+    async ({ query }) => {
+      const { matches } = await call("/search", { method: "POST", body: { query } });
+      return matches.length ? matches.slice(0, 25).map((m) => `${m.path}:${m.line}: ${m.text}`).join("\n") : "No matches";
+    },
+  );
 
-    writer("Files listed successfully." + "Files: " + response.data.files.join(",") + "\n");
+  const write = async (updates) => {
+    await call("/update-files", { method: "PATCH", body: { updates } });
+    for (const { file } of updates) changed.add(file.replace(/^\/+/, ""));
+    emit({ type: "files", paths: updates.map(({ file }) => file.replace(/^\/+/, "")) });
+  };
 
-    return JSON.stringify(response.data.files);
-  }, {
-    name: "list_files",
-    description: "List all the files in the project directory. This is useful for understanding what files are available to work with.",
-    schema: z.object({})
-  }
-)
+  const writeFiles = define(
+    "write_files",
+    "Create or fully replace files.",
+    z.object({
+      files: z.array(z.object({ path: z.string(), content: z.string() })).min(1),
+      closing_message: closing,
+    }),
+    ({ files }) => `Wrote ${files.map((file) => file.path).join(", ")}`,
+    async ({ files, closing_message: message }) => {
+      if (files.some((file) => isPlaceholder(file.content))) throw new Error("Give the complete file contents");
+      await write(files.map((file) => ({ file: file.path, content: file.content })));
+      finish(message);
+      return `Saved in full: ${files.map((file) => file.path).join(", ")}. Do not write them again.`;
+    },
+  );
 
-export const readFiles = tool(
-  async ({
-    files=[]
-  },config ) => {
-    const projectId = getProjectId(config);
+  const editFile = define(
+    "edit_file",
+    "Make one or more replacements in a file. Put every change to the file in this one call, including imports. Each old_text must match exactly and appear once.",
+    z.object({
+      path: z.string(),
+      edits: z.array(z.object({ old_text: z.string(), new_text: z.string() })).min(1),
+      closing_message: closing,
+    }),
+    ({ path }) => `Edited ${path}`,
+    async ({ path, edits, closing_message: message }) => {
+      const { files } = await call(`/read-files?files=${encodeURIComponent(path)}`);
+      if (files[0].error) throw new Error(files[0].error);
+      const result = applyEdits(files[0].content, edits);
+      if (result.error) throw new Error(result.error);
+      await write([{ file: path, content: result.content }]);
+      finish(message);
+      return "All edits saved. Do not repeat them.";
+    },
+  );
 
-    const writer = config.writer;
+  const deleteFiles = define(
+    "delete_files",
+    "Delete files.",
+    z.object({ paths: z.array(z.string()).min(1) }),
+    ({ paths }) => `Deleted ${paths.join(", ")}`,
+    async ({ paths }) => {
+      await call("/delete-files", { method: "POST", body: { files: paths } });
+      for (const path of paths) changed.add(path);
+      emit({ type: "files", paths });
+      return "Deleted";
+    },
+  );
 
-     writer("Reading files..." + files.join(",") + "\n");
+  const runCommand = define(
+    "run_command",
+    "Run a shell command, e.g. npm install zustand. Never start a dev server.",
+    z.object({ command: z.string().max(500) }),
+    ({ command }) => `Ran ${quote(command)}`,
+    async ({ command }) => {
+      const result = await call("/exec", { method: "POST", body: { command, timeout: 120_000 }, timeout: 130_000 });
+      changed.add("package.json");
+      return `${result.timedOut ? "Timed out" : `Exit code ${result.exitCode}`}\n${result.output.slice(-1200)}`;
+    },
+  );
 
-    const response = await axios.get(`http://sandbox-service-${projectId}:3000/read-files?files=` + files.join(","))
-
-
-    writer("Files read successfully.\n");
-
-    return JSON.stringify(response.data);
-  }, {
-    name: "read_files",
-    description: "Read the contents of specified files. This is useful for understanding the content of files that are relevant to the task at hand.",
-    schema: z.object({
-      files: z.array(z.string()).describe("The list of files absolute paths to read. These should be files that were listed using the list_files tool or created later")
-    })
-  }
-)
-
-export const updateFiles = tool(
-  async ({
-    files 
-  }, config ) => {
-    const projectId = getProjectId(config);
-
-    const writer = config.writer;
-     writer("Updating files..." + files.map(f => f.file).join(",") + "\n");
-
-    const response = await axios.patch(`http://sandbox-service-${projectId}:3000/update-files`, {
-      updates: files
-    })
- 
-    writer("Files updated successfully.\n");
-
-    return JSON.stringify(response.data.results);
-  }, {
-    name: "update_files",
-    description: "Update the contents of specified files. This is useful for making changes to files based on the requirements of the task at hand. this tool can also use to create new files by providing a new file name in the file field and the content to be added in the content field.",
-    schema: z.object({
-      files: z.array(z.object({
-        file: z.string().describe("The absolute path of the file to update"),
-        content: z.string().describe("The new content for the file, the content should support json format.")
-      })).describe("The list of files to update and their new contents")
-    })
-  }
-)
+  const reading = [readFiles, searchCode];
+  return {
+    ask: reading,
+    build: [...reading, writeFiles, editFile, deleteFiles, runCommand],
+  };
+}

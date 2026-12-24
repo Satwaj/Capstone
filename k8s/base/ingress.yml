@@ -1,0 +1,28 @@
+# Works with any ingress controller. Traefik is used because ingress-nginx was retired in March 2026
+# and no longer receives security fixes. WebSockets and streaming need no extra settings in Traefik.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: capstone
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: localhost
+      http:
+        paths:
+          - { path: /api/auth, pathType: Prefix, backend: { service: { name: auth-service, port: { number: 80 } } } }
+          - { path: /api/sandbox, pathType: Prefix, backend: { service: { name: sandbox-service, port: { number: 80 } } } }
+          - { path: /api/ai, pathType: Prefix, backend: { service: { name: ai-service, port: { number: 80 } } } }
+          - { path: /, pathType: Prefix, backend: { service: { name: web-service, port: { number: 80 } } } }
+    - host: "*.preview.localhost"
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: router-service, port: { number: 80 } } } }
+    - host: "*.agent.localhost"
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: router-service, port: { number: 80 } } } }
+    - host: "*.site.localhost"
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: router-service, port: { number: 80 } } } }

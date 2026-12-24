@@ -1,0 +1,21 @@
+# Settings that are not secret. Secrets come from the overlay as `app-secrets`.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  PUBLIC_URL: http://localhost
+  ALLOW_GUEST_LOGIN: "true"
+  SANDBOX_RUNTIME: kubernetes
+  SANDBOX_NAMESPACE: sandboxes
+  TEMPLATE_IMAGE: template
+  AGENT_IMAGE: agent
+  SYNC_AGENT_IMAGE: sync-agent
+  # Inside the cluster
+  SANDBOX_API_URL: http://sandbox-service
+  AGENT_URL_TEMPLATE: http://sandbox-service-{id}.sandboxes:3000
+  PREVIEW_INTERNAL_TEMPLATE: http://sandbox-service-{id}.sandboxes
+  # In the browser
+  PREVIEW_URL_TEMPLATE: http://{id}.preview.localhost/
+  AGENT_PUBLIC_URL_TEMPLATE: http://{id}.agent.localhost
+  PUBLISH_URL_TEMPLATE: http://{slug}.site.localhost/

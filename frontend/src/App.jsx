@@ -1,29 +1,27 @@
-import { BrowserRouter } from "react-router-dom";
-import { useEffect } from "react";
-import AppRoutes from "./routes";
+import { Suspense, lazy } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { FullPageMessage, Spinner } from "./components/ui.jsx";
+import { useSession } from "./hooks/useSession.js";
+import HomePage from "./pages/HomePage.jsx";
+import ProjectsPage from "./pages/ProjectsPage.jsx";
 
-function AuthTokenHandler() {
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get("token");
-    if (token) {
-      localStorage.setItem("token", token);
-      const url = new URL(window.location.href);
-      url.searchParams.delete("token");
-      window.history.replaceState({}, document.title, url.pathname + url.search);
-    }
-  }, []);
+// The editor is by far the largest part, so visitors to the home page do not download it.
+const EditorPage = lazy(() => import("./pages/EditorPage.jsx"));
 
-  return null;
-}
+export default function App() {
+  const session = useSession();
+  const loading = <FullPageMessage><Spinner /> Loading</FullPageMessage>;
+  if (session.loading) return loading;
 
-function App() {
   return (
     <BrowserRouter>
-      <AuthTokenHandler />
-      <AppRoutes />
+      <Suspense fallback={loading}>
+        <Routes>
+          <Route path="/" element={session.user ? <ProjectsPage session={session} /> : <HomePage session={session} />} />
+          <Route path="/project/:projectId" element={session.user ? <EditorPage /> : <Navigate to="/" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }
-
-export default App;

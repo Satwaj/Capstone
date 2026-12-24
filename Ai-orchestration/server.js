@@ -1,7 +1,4 @@
-import app from "./src/app.js";
-import "dotenv/config";
+import { runService } from "@capstone/shared";
+import ai from "./src/index.js";
 
-
-app.listen(3000, () => {
-  console.log("AI Orchestrator server is running on port 3000");
-})
+await runService([ai]);

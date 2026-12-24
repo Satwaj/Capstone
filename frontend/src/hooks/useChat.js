@@ -1,85 +1,85 @@
-/**
- * useChat — AI chat messages with SSE streaming.
- */
-import { useState, useCallback, useRef } from "react";
-import { invokeAI } from "../services/aiService";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, streamChat } from "../lib/api.js";
 
-export function useChat(sandboxId) {
-  const [messages, setMessages] = useState([]);
-  const [streaming, setStreaming] = useState(false);
-  const [streamingText, setStreamingText] = useState("");
-  const abortRef = useRef(null);
+const EMPTY = { text: "", steps: [], note: null };
 
-  const sendMessage = useCallback(
-    (text) => {
-      if (!text.trim() || !sandboxId || streaming) return;
+const madeChanges = (steps) => steps.some((step) => /write|edit|delete|run/.test(step.tool) && step.status === "done");
 
-      // Add user message
-      const userMsg = {
-        id: Date.now(),
-        role: "user",
-        content: text.trim(),
-        timestamp: new Date(),
+/** Folds one server event into the reply being written. */
+function applyEvent(live, event) {
+  switch (event.type) {
+    case "text": return { ...live, text: live.text + event.text, note: null };
+    case "text-reset": return { ...live, text: "" };
+    case "step": {
+      const known = live.steps.some((step) => step.id === event.id);
+      return {
+        ...live,
+        note: null,
+        steps: known ? live.steps.map((step) => (step.id === event.id ? { ...step, status: event.status } : step)) : [...live.steps, event],
       };
-
-      setMessages((prev) => [...prev, userMsg]);
-      setStreaming(true);
-      setStreamingText("");
-
-      let fullResponse = "";
-
-      // Start SSE stream
-      const abort = invokeAI(text.trim(), sandboxId, {
-        onMessage: (chunk) => {
-          fullResponse += chunk + "\n";
-          setStreamingText(fullResponse);
-        },
-        onError: (err) => {
-          console.error("AI stream error:", err);
-          const errorMsg = {
-            id: Date.now() + 1,
-            role: "assistant",
-            content: `Error: ${err.message}`,
-            timestamp: new Date(),
-            isError: true,
-          };
-          setMessages((prev) => [...prev, errorMsg]);
-          setStreaming(false);
-          setStreamingText("");
-        },
-        onComplete: () => {
-          if (fullResponse.trim()) {
-            const aiMsg = {
-              id: Date.now() + 1,
-              role: "assistant",
-              content: fullResponse.trim(),
-              timestamp: new Date(),
-            };
-            setMessages((prev) => [...prev, aiMsg]);
-          }
-          setStreaming(false);
-          setStreamingText("");
-        },
-      });
-
-      abortRef.current = abort;
-    },
-    [sandboxId, streaming]
-  );
-
-  const cancelStream = useCallback(() => {
-    if (abortRef.current) {
-      abortRef.current();
-      setStreaming(false);
-      setStreamingText("");
     }
+    case "repair": return { ...live, note: "Found an error in the result. Fixing it." };
+    case "waiting": return { ...live, note: `Free AI limit reached. Continuing in ${event.seconds} seconds.` };
+    default: return live;
+  }
+}
+
+export function useChat({ projectId, sandbox, beforeSend, onFinished }) {
+  const [messages, setMessages] = useState([]);
+  const [live, setLive] = useState(null);
+  const controller = useRef(null);
+
+  useEffect(() => {
+    api.history(projectId).then(({ messages: past }) => setMessages((current) => (current.length ? current : past)), () => {});
+    return () => controller.current?.abort();
+  }, [projectId]);
+
+  const send = useCallback(async (message, { mode, model }) => {
+    if (controller.current) return;
+    const abort = new AbortController();
+    controller.current = abort;
+    const add = (entry) => setMessages((current) => [...current, { id: crypto.randomUUID(), ...entry }]);
+
+    add({ role: "user", content: message });
+    let progress = EMPTY;
+    setLive(progress);
+    let result;
+    let undoId;
+    try {
+      if (mode === "build") undoId = await beforeSend();
+      await streamChat(
+        { message, mode, model, projectId, sandboxId: sandbox.sandboxId, sandboxToken: sandbox.agentToken },
+        (event) => {
+          if (event.type === "done") result = event;
+          else if (event.type === "error") throw new Error(event.message);
+          else {
+            progress = applyEvent(progress, event);
+            setLive(progress);
+          }
+        },
+        abort.signal,
+      );
+      if (!result) throw new Error("The connection closed early. Your files are saved, so you can try again.");
+      add({ role: "assistant", content: result.reply, files: result.files, steps: progress.steps, tokens: result.usage?.tokens, undoId: result.files.length ? undoId : null });
+    } catch (error) {
+      const stopped = abort.signal.aborted;
+      add({ role: "assistant", content: stopped ? "Stopped." : error.message, isError: !stopped, steps: progress.steps, undoId: madeChanges(progress.steps) ? undoId : null });
+    } finally {
+      controller.current = null;
+      setLive(null);
+      if (mode === "build") onFinished({ message, changed: madeChanges(progress.steps) });
+    }
+  }, [beforeSend, onFinished, projectId, sandbox]);
+
+  const stop = useCallback(() => controller.current?.abort(), []);
+  const clear = useCallback(async () => {
+    await api.clearHistory(projectId);
+    setMessages([]);
+  }, [projectId]);
+
+  const markUndone = useCallback((id) => {
+    setMessages((current) => current.map((message) => (message.id === id ? { ...message, undoId: null, undone: true } : message)));
   }, []);
 
-  return {
-    messages,
-    streaming,
-    streamingText,
-    sendMessage,
-    cancelStream,
-  };
+  return { messages, live, send, stop, clear, markUndone };
 }

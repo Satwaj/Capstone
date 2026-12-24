@@ -1,0 +1,22 @@
+import { Schema } from "mongoose";
+import { db } from "../config/db.js";
+
+const sandboxSchema = new Schema(
+  {
+    _id: String,
+    project: { type: Schema.Types.ObjectId, required: true },
+    user: { type: Schema.Types.ObjectId, required: true },
+    status: { type: String, enum: ["starting", "running", "failed", "stopped"], default: "starting" },
+    active: { type: Boolean, default: true },
+    error: String,
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: true },
+);
+
+// The database guarantees one live sandbox per project, even if two tabs press Start together.
+sandboxSchema.index({ project: 1 }, { unique: true, partialFilterExpression: { active: true } });
+sandboxSchema.index({ user: 1, active: 1 });
+sandboxSchema.index({ updatedAt: 1 }, { expireAfterSeconds: 7 * 24 * 60 * 60, partialFilterExpression: { active: false } });
+
+export default db.connection.model("sandbox", sandboxSchema);

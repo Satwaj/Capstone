@@ -1,0 +1,15 @@
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+**/secrets.yml
+.git
+.old-node-modules
+.PVS-Studio
+*.tar
+*.html
+*.excalidraw
+*.tex
+debug.txt
+docs
+k8s

@@ -1,0 +1,12 @@
+/* Written by the Design Studio. Colours and fonts used across the app live here. */
+@theme static {
+  --color-page: #fafaf9;
+  --color-surface: #ffffff;
+  --color-ink: #1c1917;
+  --color-muted: #57534e;
+  --color-line: #d6d3d1;
+  --color-accent: #1c1917;
+  --color-on-accent: #ffffff;
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, sans-serif;
+}
