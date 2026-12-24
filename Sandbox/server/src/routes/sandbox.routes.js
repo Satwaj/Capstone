@@ -3,13 +3,14 @@ import { Router } from "express";
 import { zipSync } from "fflate";
 import mime from "mime";
 import { isValidObjectId } from "mongoose";
-import { HttpError, agentRequest, badRequest, fillTemplate, notFound, rateLimit, requireAuth, sandboxUrls } from "@capstone/shared";
+import { HttpError, agentRequest, badRequest, fillTemplate, notFound, rateLimit, requireAuth, requireTransfer, sandboxUrls } from "@capstone/shared";
 import { Checkpoint } from "../models/checkpoint.model.js";
 import Project from "../models/project.model.js";
 import Sandbox from "../models/sandbox.model.js";
 import {
   compare, deleteAll, findCheckpoint, latestCheckpoint, loadFiles, readBlob, saveFiles, saveFromSandbox,
 } from "../services/checkpoints.js";
+import runtime from "../runtime/index.js";
 import { present, start, stop, touch } from "../services/sandboxes.js";
 import { isTemplate, templates } from "../services/templates.js";
 
@@ -52,6 +53,14 @@ router.get("/public/:slug{/*path}", async (req, res) => {
   res.send(body);
 });
 
+/** Called by the auth service when a guest signs in with Google. */
+router.post("/transfer", requireTransfer, async (req, res) => {
+  const { from, to } = req.transfer;
+  await Project.updateMany({ user: from }, { user: to });
+  await Sandbox.updateMany({ user: from }, { user: to });
+  res.status(204).end();
+});
+
 /* ── Everything below needs a signed-in user ─────────────────────────────── */
 
 router.use(requireAuth);
@@ -86,7 +95,11 @@ const cleanTitle = (value) => {
 
 router.get("/templates", (_req, res) => res.json({ templates }));
 
+let lastWake = 0;
+
 router.get("/project", async (req, res) => {
+  // Someone is looking at their projects, so they may open one soon.
+  if (Date.now() - lastWake > 60_000) { lastWake = Date.now(); runtime.wake?.(); }
   const [projects, live] = await Promise.all([
     Project.find({ user: req.user.id }).sort({ lastOpenedAt: -1 }).lean(),
     Sandbox.find({ user: req.user.id, active: true }).lean(),

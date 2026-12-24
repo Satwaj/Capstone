@@ -14,7 +14,7 @@ export function createAgent({ root, previewUrl, token }) {
   const app = express();
   app.disable("x-powered-by");
 
-  const expected = Buffer.from(token);
+  let expected = Buffer.from(token);
   const tokenIsValid = (value) => {
     const actual = Buffer.from(String(value || ""));
     return actual.length === expected.length && timingSafeEqual(actual, expected);
@@ -44,6 +44,13 @@ export function createAgent({ root, previewUrl, token }) {
     if (!Array.isArray(value) || value.length === 0) throw new WorkspaceError(`"${name}" must be a non-empty array`);
     return value;
   };
+
+  // The workspace host starts sandboxes before anyone needs them, then hands one over with its real token.
+  app.post("/token", (req, res) => {
+    if (typeof req.body?.token !== "string" || req.body.token.length < 20) throw new WorkspaceError("Invalid token");
+    expected = Buffer.from(req.body.token);
+    res.json({ ok: true });
+  });
 
   app.get("/status", async (_req, res) => res.json({ revision: await workspace.revision() }));
 

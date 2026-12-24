@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 process.env.JWT_SECRET = "test-secret-for-unit-tests";
-const { isSandboxId, rateLimit, requireAuth, sandboxToken, signSession, verifySandboxToken } = await import("../src/index.js");
+const { isSandboxId, rateLimit, requireAuth, requireTransfer, sandboxToken, signSession, signTransfer, verifySandboxToken } = await import("../src/index.js");
 
 const id = "3f0c1c9e-7a40-4d1b-9a53-0f5f1c1f2a77";
 const other = "3f0c1c9e-7a40-4d1b-9a53-0f5f1c1f2a78";
@@ -38,4 +38,16 @@ test("the rate limiter blocks after the limit, per user", async () => {
   await call("a");
   await assert.rejects(call("a"), { status: 429 });
   await call("b");
+});
+
+test("a transfer ticket is not a session, and a session is not a transfer ticket", () => {
+  const bearer = (token) => ({ headers: { authorization: `Bearer ${token}` }, cookies: {} });
+  const ticket = signTransfer("guest", "google");
+  const { token } = signSession({ _id: "guest" });
+  assert.throws(() => requireAuth(bearer(ticket), {}, () => {}), { status: 401 });
+  assert.throws(() => requireTransfer(bearer(token), {}, () => {}), { status: 403 });
+  assert.throws(() => requireTransfer({ headers: {} }, {}, () => {}), { status: 403 });
+  const req = bearer(ticket);
+  requireTransfer(req, {}, () => {});
+  assert.deepEqual([req.transfer.from, req.transfer.to], ["guest", "google"]);
 });

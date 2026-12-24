@@ -206,7 +206,7 @@ export class Workspace {
   /** Production build with relative URLs, so the result works under any path. */
   async build() {
     const outDir = path.join(this.root, "dist");
-    const result = await this.exec(`node_modules/.bin/vite build --base ./ --outDir dist --emptyOutDir`, {
+    const result = await this.exec(`PATH="$PWD/node_modules/.bin:$PWD/../node_modules/.bin:$PATH" vite build --base ./ --outDir dist --emptyOutDir`, {
       timeout: 180_000,
     });
     if (result.exitCode !== 0) {

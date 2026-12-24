@@ -112,8 +112,13 @@ export async function runService(services, { port = Number(process.env.PORT) || 
     res.status(status).json({ message: isPublic ? error.message : "Something went wrong. Please try again." });
   });
 
-  for (const service of services) await service.start?.();
+  // Answer straight away and connect to databases meanwhile, so the page appears sooner after a cold
+  // start. Early database requests wait for the connection, and /readyz stays red until it is there.
   const server = app.listen(port, () => log.info("Listening", { port, services: services.map((s) => s.name) }));
+  Promise.all(services.map((service) => service.start?.())).catch((error) => {
+    log.error("A service could not start", { error });
+    process.exit(1);
+  });
 
   let stopping = false;
   const shutdown = async (signal) => {

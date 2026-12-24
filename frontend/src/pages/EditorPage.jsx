@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Download, TerminalSquare } from "lucide-react";
 import ChatPanel from "../components/ChatPanel.jsx";
 import Preview from "../components/Preview.jsx";
+import SaveWithGoogle from "../components/SaveWithGoogle.jsx";
 import { Button, FullPageMessage, IconButton, Notice, Resizer, Spinner } from "../components/ui.jsx";
 import { useChat } from "../hooks/useChat.js";
 import { useFiles } from "../hooks/useFiles.js";
@@ -19,7 +20,7 @@ const Terminal = lazy(() => import("../components/Terminal.jsx"));
 
 const Panel = ({ children }) => <Suspense fallback={<div className="p-6"><Spinner /></div>}>{children}</Suspense>;
 
-export default function EditorPage() {
+export default function EditorPage({ session }) {
   const { projectId } = useParams();
   const [project, setProject] = useState(null);
   const [error, setError] = useState(null);
@@ -48,12 +49,12 @@ export default function EditorPage() {
       </FullPageMessage>
     );
   }
-  return <Workspace key={sandbox.sandboxId} project={project} setProject={setProject} sandbox={sandbox} />;
+  return <Workspace key={sandbox.sandboxId} isGuest={session.user.isGuest} project={project} setProject={setProject} sandbox={sandbox} />;
 }
 
 const views = { chat: "Chat", preview: "Preview", split: "Split", design: "Design", code: "Code", history: "History" };
 
-function Workspace({ project, setProject, sandbox }) {
+function Workspace({ isGuest, project, setProject, sandbox }) {
   const files = useFiles(sandbox);
   const isWide = useMediaQuery("(min-width: 1280px)");
   const isPhone = useMediaQuery("(max-width: 767px)");
@@ -167,6 +168,7 @@ function Workspace({ project, setProject, sandbox }) {
         <div className="flex items-center gap-1 md:flex-1 md:justify-end">
           <IconButton label={terminalOpen ? "Hide terminal" : "Show terminal"} aria-pressed={terminalOpen} className={terminalOpen ? "bg-active text-ink" : ""} onClick={() => setTerminalOpen(!terminalOpen)}><TerminalSquare className="size-4" /></IconButton>
           <a href={api.downloadUrl(projectId)} aria-label="Download as zip" title="Download as zip" className="grid size-8 place-items-center rounded-md text-ink-mute hover:bg-hover hover:text-ink"><Download className="size-4" /></a>
+          {isGuest && <SaveWithGoogle next={`/project/${projectId}`} className="hidden sm:inline-flex" />}
           <Button variant="primary" onClick={() => setPublishing(true)}>{project.published ? "Published" : "Publish"}</Button>
         </div>
       </header>

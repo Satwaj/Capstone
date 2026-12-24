@@ -1,24 +1,35 @@
 import { execFile, spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const TEMPLATE = process.env.TEMPLATE_DIR || "/opt/template";
 const AGENT = process.env.AGENT_DIR || "/opt/agent";
 const ROOT = process.env.SANDBOX_ROOT || "/var/sandboxes";
+const PREPARED = process.env.PREPARED_DIR || "/opt/prepared"; // Vite's prepared packages, made by warm.js
+const PREVIEW = fileURLToPath(new URL("./preview.js", import.meta.url));
+const BIN = fileURLToPath(new URL("../bin", import.meta.url));
 const FIRST_UID = 20000;
 const FIRST_PORT = 21000;
+const RESERVE_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Every sandbox gets its own Linux user, private directory, agent and Vite process.
  * The kernel then stops one sandbox reading another's files or this process's memory.
+ *
+ * On a small free instance, starting those processes takes most of a minute. So while nobody is
+ * using the host, one blank sandbox (the "standby") is started in advance and handed out next.
  */
 export class SandboxManager {
   sandboxes = new Map();
+  standby = null;
 
   constructor({ maxSandboxes, idleMs }) {
     this.maxSandboxes = maxSandboxes;
@@ -41,8 +52,6 @@ export class SandboxManager {
     if (process.getuid() !== 0) throw new Error("The workspace host must start as root to isolate sandboxes");
     await fs.rm(ROOT, { recursive: true, force: true });
     await fs.mkdir(ROOT, { recursive: true, mode: 0o711 });
-    // Same filesystem as the sandboxes, so node_modules can be hard-linked instead of copied.
-    await run("cp", ["-a", TEMPLATE, path.join(ROOT, ".template")]);
     setInterval(() => this.stopIdle(), 60_000).unref();
   }
 
@@ -53,10 +62,30 @@ export class SandboxManager {
   }
 
   freeSlot() {
-    const used = new Set([...this.sandboxes.values()].map((sandbox) => sandbox.slot));
+    const used = new Set([...this.sandboxes.values(), this.standby].filter(Boolean).map((sandbox) => sandbox.slot));
     let slot = 0;
     while (used.has(slot)) slot += 1;
     return slot;
+  }
+
+  /** Files and processes for one sandbox. The caller decides whether it is in use or on standby. */
+  async launch(id, token) {
+    const slot = this.freeSlot();
+    const home = path.join(ROOT, id);
+    const sandbox = {
+      id,
+      slot,
+      uid: FIRST_UID + slot,
+      agentPort: FIRST_PORT + slot * 2,
+      previewPort: FIRST_PORT + slot * 2 + 1,
+      home,
+      dir: path.join(home, "workspace"),
+      lastActive: Date.now(),
+      children: new Set(),
+      stopped: false,
+    };
+    sandbox.started = this.prepareFiles(sandbox).then(() => { if (!sandbox.stopped) this.startProcesses(sandbox, token); });
+    return sandbox;
   }
 
   async create(id, token) {
@@ -64,45 +93,110 @@ export class SandboxManager {
     if (this.sandboxes.has(id)) return;
     if (this.size >= this.maxSandboxes) throw fail(503, "All sandboxes are in use. Please try again in a few minutes.");
 
-    const slot = this.freeSlot();
-    const sandbox = {
-      id,
-      slot,
-      uid: FIRST_UID + slot,
-      agentPort: FIRST_PORT + slot * 2,
-      previewPort: FIRST_PORT + slot * 2 + 1,
-      home: path.join(ROOT, id),
-      lastActive: Date.now(),
-      children: new Set(),
-      stopped: false,
-    };
-    sandbox.dir = path.join(sandbox.home, "workspace");
-    this.sandboxes.set(id, sandbox);
+    if (this.standby?.id === id) {
+      const sandbox = this.standby;
+      this.standby = null;
+      sandbox.lastActive = Date.now();
+      this.sandboxes.set(id, sandbox);
+      try {
+        await sandbox.started;
+        await this.waitForAgent(sandbox);
+        await this.callAgent(sandbox, "/token", { method: "POST", body: JSON.stringify({ token }) });
+      } catch (error) {
+        await this.destroy(id);
+        throw error;
+      }
+      return;
+    }
 
+    // The standby counts towards the limit, because it uses the same memory.
+    if (this.standby && this.size + 1 >= this.maxSandboxes) await this.dropStandby();
+    const sandbox = await this.launch(id, token);
+    this.sandboxes.set(id, sandbox);
     try {
-      await this.prepareFiles(sandbox);
-      this.startProcesses(sandbox, token);
+      await sandbox.started;
     } catch (error) {
       await this.destroy(id);
       throw error;
     }
   }
 
+  callAgent({ agentPort, standbyToken }, route, options) {
+    return fetch(`http://127.0.0.1:${agentPort}${route}`, {
+      ...options,
+      headers: { Authorization: `Bearer ${standbyToken}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(20_000),
+    }).then((response) => { if (!response.ok) throw new Error(`Agent returned ${response.status}`); return response; });
+  }
+
+  /** Starts a standby when the host is empty. During use, memory and CPU belong to the people using it. */
+  async prepareStandby() {
+    if (this.standby || this.size > 0) return;
+    const standbyToken = randomBytes(32).toString("base64url");
+    const sandbox = await this.launch(randomUUID(), standbyToken);
+    Object.assign(sandbox, { standbyToken, reservedUntil: 0 });
+    this.standby = sandbox;
+    try {
+      await sandbox.started;
+      // Opening the page once makes Vite prepare React, so the first real visit does not wait for it.
+      await this.openPreview(sandbox);
+    } catch (error) {
+      console.error(`Standby failed: ${error.message}`);
+      if (this.standby === sandbox) await this.dropStandby();
+    }
+  }
+
+  async waitForAgent(sandbox) {
+    const deadline = Date.now() + 90_000;
+    while (!sandbox.stopped && Date.now() < deadline) {
+      if (await this.callAgent(sandbox, "/health").then(() => true, () => false)) return;
+      await sleep(200);
+    }
+    throw fail(503, "The sandbox did not start. Please try again.");
+  }
+
+  async openPreview(sandbox) {
+    const { id, previewPort } = sandbox;
+    const base = `http://127.0.0.1:${previewPort}/s/${id}/preview/`;
+    for (let attempt = 0; attempt < 120 && !sandbox.stopped; attempt += 1) {
+      const response = await fetch(`${base}src/main.jsx`).catch(() => null);
+      if (response?.ok) {
+        const imports = [...(await response.text()).matchAll(/from "([^"]+)"|import "([^"]+)"/g)].map((match) => match[1] || match[2]);
+        await Promise.all(imports.map((file) => fetch(new URL(file, base)).then((r) => r.arrayBuffer(), () => {})));
+        return;
+      }
+      await sleep(500);
+    }
+  }
+
+  /**
+   * The id of the standby, or null. It is held for a minute for whoever asked. It may still be
+   * starting: finishing that is always quicker than beginning again.
+   */
+  reserve() {
+    if (!this.standby || this.standby.reservedUntil > Date.now()) return null;
+    this.standby.reservedUntil = Date.now() + RESERVE_MS;
+    return this.standby.id;
+  }
+
+  async dropStandby() {
+    const sandbox = this.standby;
+    this.standby = null;
+    if (sandbox) await this.remove(sandbox);
+  }
+
+  /** Copies the starter project. Its packages are shared: one read-only set, found one folder up. */
   async prepareFiles({ home, dir, uid }) {
-    const template = path.join(ROOT, ".template");
-    await fs.mkdir(dir, { recursive: true });
-    // Project files are real copies. Packages are hard links to root-owned files:
-    // instant, almost free on disk, and a sandbox cannot modify the shared originals.
-    await run("bash", ["-c", `
-      set -e
-      cd "$1"
-      find . -mindepth 1 -maxdepth 1 ! -name node_modules -exec cp -a {} "$2"/ \\;
-      chown -R "$3:$3" "$2"
-      cp -al node_modules "$2"/node_modules
-      find "$2/node_modules" -type d -exec chown "$3:$3" {} +
-      chown "$3:$3" "$4"
-      chmod 700 "$4"
-    `, "prepare", template, dir, String(uid), home]);
+    await fs.mkdir(home, { mode: 0o700 });
+    await fs.cp(TEMPLATE, dir, {
+      recursive: true,
+      filter: (source) => source !== path.join(TEMPLATE, "node_modules"),
+    });
+    await fs.cp(PREPARED, path.join(home, ".vite"), { recursive: true }).catch((error) => { if (error.code !== "ENOENT") throw error; });
+    const files = await fs.readdir(home, { recursive: true });
+    await Promise.all([home, ...files.map((file) => path.join(home, file))].map((file) => fs.lchown(file, uid, uid)));
+    // Linked last: a recursive listing follows links, and the shared packages must stay owned by root.
+    await fs.symlink(path.join(TEMPLATE, "node_modules"), path.join(home, "node_modules"));
   }
 
   startProcesses(sandbox, token) {
@@ -110,52 +204,37 @@ export class SandboxManager {
     const base = `/s/${id}/preview/`;
     // Built from scratch, so nothing from this process's environment leaks in.
     const env = {
-      PATH: process.env.PATH,
+      PATH: `${BIN}:${dir}/node_modules/.bin:${home}/node_modules/.bin:${process.env.PATH}`,
       HOME: home,
       LANG: "C.UTF-8",
       USER: "sandbox",
       npm_config_cache: path.join(home, ".npm"),
       npm_config_update_notifier: "false",
+      // Vite's compiler starts a thread per core of the machine, far more than a small instance may use.
+      RAYON_NUM_THREADS: "2",
+      TOKIO_WORKER_THREADS: "2",
+      ...(process.env.NODE_COMPILE_CACHE ? { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE } : {}),
     };
+    const start = (args, extra) => spawn(process.execPath, args, {
+      cwd: dir, uid, gid: uid, detached: true, stdio: ["ignore", "ignore", "inherit"], env: { ...env, ...extra },
+    });
 
-    this.supervise(sandbox, () =>
-      spawn(process.execPath, ["--max-old-space-size=96", path.join(AGENT, "server.js")], {
-        cwd: dir,
-        uid,
-        gid: uid,
-        detached: true,
-        stdio: ["ignore", "ignore", "inherit"],
-        env: {
-          ...env,
-          AGENT_TOKEN: token,
-          HOST: "127.0.0.1",
-          PORT: String(agentPort),
-          WORKSPACE_DIR: dir,
-          PREVIEW_INTERNAL_URL: `http://127.0.0.1:${previewPort}${base}`,
-        },
-      }),
-    );
-
-    this.supervise(sandbox, () =>
-      spawn(
-        "node_modules/.bin/vite",
-        ["--host", "127.0.0.1", "--port", String(previewPort), "--strictPort", "--base", base],
-        {
-          cwd: dir,
-          uid,
-          gid: uid,
-          detached: true,
-          stdio: ["ignore", "ignore", "ignore"],
-          env: { ...env, NODE_OPTIONS: "--max-old-space-size=192" },
-        },
-      ),
-    );
+    this.supervise(sandbox, () => start(["--max-old-space-size=96", path.join(AGENT, "server.js")], {
+      AGENT_TOKEN: token,
+      HOST: "127.0.0.1",
+      PORT: String(agentPort),
+      WORKSPACE_DIR: dir,
+      PREVIEW_INTERNAL_URL: `http://127.0.0.1:${previewPort}${base}`,
+    }));
+    this.supervise(sandbox, () => start(["--max-old-space-size=192", PREVIEW], { PORT: String(previewPort), PREVIEW_BASE: base }));
   }
 
   /** Restarts a process that dies, for example when the user breaks vite.config.js. */
   supervise(sandbox, start) {
+    let delay = 1000;
     const launch = () => {
       if (sandbox.stopped) return;
+      const startedAt = Date.now();
       const child = start();
       sandbox.children.add(child);
       let ended = false;
@@ -163,7 +242,10 @@ export class SandboxManager {
         if (ended) return;
         ended = true;
         sandbox.children.delete(child);
-        if (!sandbox.stopped) setTimeout(launch, 2000).unref();
+        if (sandbox.stopped) return;
+        // Something that keeps failing is retried less and less often, to leave the CPU for others.
+        delay = Date.now() - startedAt > 60_000 ? 1000 : Math.min(delay * 2, 20_000);
+        setTimeout(launch, delay).unref();
       };
       child.on("error", (error) => { console.error(`Sandbox process failed: ${error.message}`); restart(); });
       child.on("exit", restart);
@@ -174,14 +256,20 @@ export class SandboxManager {
   async destroy(id) {
     const sandbox = this.sandboxes.get(id);
     if (!sandbox) return;
+    await this.remove(sandbox);
+    this.sandboxes.delete(id);
+    if (this.size === 0) setTimeout(() => this.prepareStandby(), 3000).unref();
+  }
+
+  async remove(sandbox) {
     sandbox.stopped = true;
+    await sandbox.started?.catch(() => {});
     // By user id, so anything started from the sandbox's terminal is stopped as well.
     await run("pkill", ["-KILL", "-U", String(sandbox.uid)]).catch(() => {});
     await fs.rm(sandbox.home, { recursive: true, force: true, maxRetries: 3 });
-    this.sandboxes.delete(id);
   }
 
-  destroyAll() {
-    return Promise.all([...this.sandboxes.keys()].map((id) => this.destroy(id)));
+  async destroyAll() {
+    await Promise.all([this.dropStandby(), ...[...this.sandboxes.keys()].map((id) => this.destroy(id))]);
   }
 }

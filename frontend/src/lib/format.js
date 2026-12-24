@@ -17,3 +17,10 @@ export function titleFrom(prompt) {
   if (title.length < 3) return "New project";
   return title[0].toUpperCase() + title.slice(1);
 }
+
+/** The message for a sign-in that came back with ?error=. */
+export function signInError(search = window.location.search) {
+  const reason = new URLSearchParams(search).get("error");
+  if (reason === "transfer") return "Your projects could not be moved to your Google account. Nothing was lost, so please try again.";
+  return reason ? "Sign-in did not finish. Please try again." : null;
+}

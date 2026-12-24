@@ -3,7 +3,7 @@ import * as workspace from "./workspace.js";
 
 /**
  * Where sandboxes run. Both runtimes expose the same three functions
- * (create, destroy, list), so nothing else in the service knows which one is active.
+ * (create, destroy, list), and may offer two more (reserve, wake), so nothing else in the service knows which one is active.
  */
 const runtimes = { kubernetes, workspace };
 const name = process.env.SANDBOX_RUNTIME || "kubernetes";

@@ -128,6 +128,18 @@ try {
     await agent("/delete-files", { method: "POST", body: { files: ["src/renamed.js"] } });
     assert.ok(!(await agent("/list-files")).files.includes("src/renamed.js"));
   });
+  await check("a sandbox cannot change the packages other projects use", async () => {
+    const { output } = await agent("/exec", { method: "POST", body: { command: 'd=$(node -p "path.dirname(require.resolve(\'react/package.json\'))"); if [ -L ../node_modules ]; then touch "$d/x" 2>&1 && echo WRITABLE; (echo x >> "$d/package.json") 2>&1 && echo WRITABLE; fi; echo checked' } });
+    assert.match(output, /checked/);
+    assert.doesNotMatch(output, /WRITABLE/);
+  });
+  await check("installing a package works and is saved to package.json", async () => {
+    const { exitCode, output } = await agent("/exec", { method: "POST", body: { command: "npm install clsx", timeout: 120_000 } });
+    assert.equal(exitCode, 0, output);
+    assert.match((await agent("/read-files?files=package.json")).files[0].content, /"clsx": "\^/);
+    await agent("/update-files", { method: "PATCH", body: { updates: [{ file: "src/uses-clsx.js", content: 'import clsx from "clsx";\nexport default clsx("a");' }] } });
+    assert.equal((await agent("/diagnostics")).ok, true, "the new package cannot be imported");
+  });
   await check("live preview serves the app", async () => {
     const html = Buffer.from(await anonymous("", { base: sandbox.previewUrl })).toString();
     assert.match(html, /id="root"/);

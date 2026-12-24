@@ -29,9 +29,9 @@ await manager.init();
 
 const proxy = createProxyServer({ xfwd: true });
 // Answer at once when a sandbox is not up yet, instead of leaving the caller waiting.
-proxy.on("error", (_error, _req, res) => {
+proxy.on("error", (_error, req, res) => {
   if (typeof res?.writeHead !== "function") return res?.destroy();
-  json(res, 502, { message: "The sandbox is still starting" });
+  stillStarting(req, res);
 });
 
 const json = (res, status, body) => {
@@ -39,6 +39,17 @@ const json = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
   res.end(JSON.stringify(body));
 };
+
+const WAITING_PAGE = `<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="1"><title>Starting</title>
+<body style="margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui,sans-serif;color:#57534e;background:#fafaf9"><p role="status">Starting your preview</p></body></html>`;
+
+/** The preview frame gets a page that keeps trying. Everything else gets a normal error. */
+function stillStarting(req, res) {
+  if (res.headersSent) return res.end();
+  if (!req.headers.accept?.includes("text/html")) return json(res, 502, { message: "The sandbox is still starting" });
+  res.writeHead(503, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Retry-After": "1" });
+  return res.end(WAITING_PAGE);
+}
 
 function keyIsValid(req) {
   const actual = Buffer.from(String(req.headers["x-host-key"] || ""));
@@ -75,6 +86,7 @@ async function handleManagement(req, res, pathname) {
   if (!keyIsValid(req)) return json(res, 401, { message: "Invalid host key" });
   const id = pathname.split("/")[3];
   if (req.method === "GET" && !id) return json(res, 200, { sandboxes: manager.list() });
+  if (req.method === "POST" && id === "reserve") return json(res, 200, { id: manager.reserve() });
   if (req.method === "POST" && !id) {
     const body = await readJson(req);
     await manager.create(body.id, body.token);
@@ -119,8 +131,8 @@ const server = http.createServer(async (req, res) => {
     await proxy.web(req, res, destination);
   } catch (error) {
     if (!error.status) console.error(error.message);
-    if (res.headersSent) return res.end();
-    json(res, error.status || 502, { message: error.status ? error.message : "The sandbox is still starting" });
+    if (error.status) return json(res, error.status, { message: error.message });
+    stillStarting(req, res);
   }
 });
 
@@ -136,7 +148,10 @@ server.on("upgrade", async (req, socket, head) => {
 });
 
 const port = Number(process.env.PORT) || 8090;
-server.listen(port, () => console.log(`Workspace host listening on ${port}`));
+server.listen(port, () => {
+  console.log(`Workspace host listening on ${port}`);
+  manager.prepareStandby();
+});
 
 process.on("SIGTERM", async () => {
   server.close();

@@ -40,9 +40,10 @@ export async function start(project, userId) {
     throw new HttpError(409, `You can run ${MAX_PER_USER} sandboxes at once. Stop one from your projects page first.`);
   }
 
+  const ready = await runtime.reserve?.().catch(() => null);
   let sandbox;
   try {
-    sandbox = await Sandbox.create({ _id: randomUUID(), project: project._id, user: userId, expiresAt: expiry() });
+    sandbox = await Sandbox.create({ _id: ready || randomUUID(), project: project._id, user: userId, expiresAt: expiry() });
   } catch (error) {
     if (error.code !== 11000) throw error;
     return Sandbox.findOne({ project: project._id, active: true }); // another tab got there first
@@ -64,10 +65,10 @@ export async function start(project, userId) {
 
 async function provision(sandbox, project) {
   const checkpoint = await latestCheckpoint(project._id);
-  await runtime.create({ sandboxId: sandbox._id, projectId: project._id, restoreFromS3: !checkpoint });
-  await waitUntilAlive(sandbox._id);
-
-  const files = checkpoint ? await loadFiles(checkpoint) : await templateFiles(project.template);
+  const [files] = await Promise.all([
+    checkpoint ? loadFiles(checkpoint) : templateFiles(project.template),
+    runtime.create({ sandboxId: sandbox._id, projectId: project._id, restoreFromS3: !checkpoint }).then(() => waitUntilAlive(sandbox._id)),
+  ]);
   if (files.length) {
     // A checkpoint is the whole project, so extra files are removed. A starter only adds to the base.
     await agentRequest(sandbox._id, "/restore", {
@@ -76,10 +77,15 @@ async function provision(sandbox, project) {
       timeout: 200_000,
     });
   }
-  if (!checkpoint && !process.env.S3_BUCKET) await saveFromSandbox(sandbox, { label: "Project created", kind: "manual" });
-
   const updated = await Sandbox.updateOne({ _id: sandbox._id, active: true }, { status: "running", expiresAt: expiry() });
-  if (updated.matchedCount === 0) await runtime.destroy(sandbox._id); // stopped while it was starting
+  if (updated.matchedCount === 0) return runtime.destroy(sandbox._id); // stopped while it was starting
+
+  // Saved after the project opens, because nobody needs to wait for it.
+  if (!checkpoint && !process.env.S3_BUCKET) {
+    await saveFromSandbox(sandbox, { label: "Project created", kind: "manual" }).catch((error) =>
+      log.warn("Could not save the first version", { sandboxId: sandbox._id, reason: error.message }),
+    );
+  }
 }
 
 const isAlive = (id) => agentRequest(id, "/status", { timeout: 8000 }).then(() => true, () => false);

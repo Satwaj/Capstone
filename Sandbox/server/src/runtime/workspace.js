@@ -38,6 +38,21 @@ export async function create({ sandboxId }) {
   });
 }
 
+/** Asks for a sandbox that is already running. Must be quick: if the host is asleep, a normal start follows. */
+export async function reserve() {
+  const url = process.env.WORKSPACE_HOST_URL?.replace(/\/$/, "");
+  const response = await fetch(`${url}/host/sandboxes/reserve`, {
+    method: "POST",
+    headers: { "x-host-key": process.env.WORKSPACE_HOST_KEY },
+    signal: AbortSignal.timeout(2500),
+  });
+  return response.ok ? (await response.json()).id : null;
+}
+
+/** Wakes a sleeping host early, so it is ready by the time a project is opened. */
+export const wake = () =>
+  fetch(`${process.env.WORKSPACE_HOST_URL?.replace(/\/$/, "")}/healthz`, { signal: AbortSignal.timeout(90_000) }).then(() => {}, () => {});
+
 export async function destroy(sandboxId) {
   await call(`/host/sandboxes/${sandboxId}`, { method: "DELETE" });
 }

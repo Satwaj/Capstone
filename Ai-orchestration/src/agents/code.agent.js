@@ -1,6 +1,6 @@
 import { agentRequest, log } from "@capstone/shared";
 import { createAgent } from "langchain";
-import { modelsFor } from "../config/models.js";
+import { createModels } from "../config/providers.js";
 import { projectContext } from "./context.js";
 import { finishEarly, resilientModel } from "./middleware.js";
 import { ASK_PROMPT, BUILD_PROMPT, repairPrompt } from "./prompts.js";
@@ -20,7 +20,7 @@ export const textOf = (content) =>
  * if the model left errors behind, sends them back for up to two repair rounds.
  */
 export async function runAgent({ message, history, mode, modelId, sandboxId, emit, signal }) {
-  const models = modelsFor(modelId).map((model) => model.create());
+  const models = createModels(modelId);
   const usage = { calls: 0, tokens: 0 };
   const changed = new Set();
   const run = { closing: null, failed: false };

@@ -3,13 +3,14 @@ import { Link, useNavigate } from "react-router-dom";
 import { Download, ExternalLink, LogOut, Pencil, Plus, Search, Square, Trash2 } from "lucide-react";
 import Logo from "../components/Logo.jsx";
 import PromptBox from "../components/PromptBox.jsx";
+import SaveWithGoogle from "../components/SaveWithGoogle.jsx";
 import { Button, Dialog, IconButton, Notice, Spinner, inputClass } from "../components/ui.jsx";
 import { api } from "../lib/api.js";
-import { timeAgo, titleFrom } from "../lib/format.js";
+import { signInError, timeAgo, titleFrom } from "../lib/format.js";
 
 export default function ProjectsPage({ session }) {
   const [projects, setProjects] = useState(null);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(signInError);
   const [query, setQuery] = useState("");
   const [dialog, setDialog] = useState(null); // { type, project }
 
@@ -37,7 +38,7 @@ export default function ProjectsPage({ session }) {
           <Logo />
           <div className="flex items-center gap-2 text-sm">
             <span className="max-w-40 truncate">{session.user.name}</span>
-            <IconButton label="Sign out" onClick={session.signOut}><LogOut className="size-4" /></IconButton>
+            <IconButton label="Sign out" onClick={() => (session.user.isGuest && projects?.length ? setDialog({ type: "sign-out" }) : session.signOut())}><LogOut className="size-4" /></IconButton>
           </div>
         </header>
 
@@ -47,7 +48,12 @@ export default function ProjectsPage({ session }) {
             <h2 className="text-lg font-semibold text-ink">Projects</h2>
             <Button onClick={() => setDialog({ type: "create" })}><Plus className="size-4" aria-hidden="true" />New project</Button>
           </div>
-          {session.user.isGuest && <p className="mb-6 text-sm text-ink-mute">You are using a guest account. Your projects are tied to this browser, so download anything you want to keep.</p>}
+          {session.user.isGuest && projects?.length > 0 && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md bg-raised px-4 py-3 text-sm">
+              <p className="min-w-0 flex-1 basis-60">You are a guest, so these projects exist only in this browser. Sign in to keep them.</p>
+              <SaveWithGoogle />
+            </div>
+          )}
           {error && <div className="mb-4"><Notice onClose={() => setError(null)}>{error}</Notice></div>}
 
           {!projects && <p className="flex items-center gap-2 py-10 text-sm"><Spinner />Loading projects</p>}
@@ -92,6 +98,16 @@ export default function ProjectsPage({ session }) {
         </main>
       </div>
 
+      {dialog?.type === "sign-out" && (
+        <Dialog title="Leave your projects behind?" onClose={() => setDialog(null)}>
+          <p className="text-sm">You are a guest. If you sign out now, there is no way back to your {projects.length === 1 ? "project" : `${projects.length} projects`}. Save them to a Google account first, or download them.</p>
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <Button variant="quiet" onClick={() => setDialog(null)}>Cancel</Button>
+            <SaveWithGoogle />
+            <Button variant="danger" onClick={session.signOut}>Sign out anyway</Button>
+          </div>
+        </Dialog>
+      )}
       {dialog?.type === "create" && <CreateDialog onClose={() => setDialog(null)} />}
       {dialog?.type === "rename" && <RenameDialog project={dialog.project} onClose={() => setDialog(null)} onDone={() => { setDialog(null); load(); }} />}
       {dialog?.type === "delete" && <DeleteDialog project={dialog.project} onClose={() => setDialog(null)} onDone={() => { setDialog(null); load(); }} />}

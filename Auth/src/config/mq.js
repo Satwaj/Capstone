@@ -1,4 +1,3 @@
-import amqplib from "amqplib";
 import { log } from "@capstone/shared";
 
 const QUEUE = "auth_notification_queue";
@@ -10,6 +9,7 @@ let closing = false;
 export async function connectQueue() {
   if (!process.env.RABBITMQ_URL || closing) return;
   try {
+    const { default: amqplib } = await import("amqplib"); // only loaded when alerts are set up
     connection = await amqplib.connect(process.env.RABBITMQ_URL);
     connection.on("error", (error) => log.warn("RabbitMQ error", { reason: error.message }));
     connection.on("close", () => {

@@ -13,6 +13,7 @@ data:
   SYNC_AGENT_IMAGE: sync-agent
   # Inside the cluster
   SANDBOX_API_URL: http://sandbox-service
+  AI_API_URL: http://ai-service
   AGENT_URL_TEMPLATE: http://sandbox-service-{id}.sandboxes:3000
   PREVIEW_INTERNAL_TEMPLATE: http://sandbox-service-{id}.sandboxes
   # In the browser

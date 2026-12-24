@@ -1,12 +1,26 @@
 import { Router } from "express";
 import { isValidObjectId } from "mongoose";
-import { HttpError, aiRequests, aiTokens, badRequest, log, rateLimit, requireAuth, verifySandboxToken } from "@capstone/shared";
-import { runAgent, textOf } from "../agents/code.agent.js";
+import { HttpError, aiRequests, aiTokens, badRequest, log, rateLimit, requireAuth, requireTransfer, verifySandboxToken } from "@capstone/shared";
 import { IMPROVE_PROMPT } from "../agents/prompts.js";
-import { availableModels, createHelper } from "../config/models.js";
+import { availableModels } from "../config/models.js";
 import Message from "../models/message.model.js";
 
 const router = Router();
+
+/**
+ * The AI libraries take longer to load than everything else together, and most visits to the site
+ * never need them. They are loaded on first use, or a little earlier when somebody opens a project.
+ */
+let loading;
+const loadAgent = () => (loading ??= Promise.all([import("../agents/code.agent.js"), import("../config/providers.js")])
+  .then(([agent, providers]) => ({ ...agent, ...providers })));
+
+/** Called by the auth service when a guest signs in with Google. */
+router.post("/transfer", requireTransfer, async (req, res) => {
+  await Message.updateMany({ user: req.transfer.from }, { user: req.transfer.to });
+  res.status(204).end();
+});
+
 router.use(requireAuth);
 
 const HISTORY = 6;
@@ -22,6 +36,8 @@ export function friendlyError(error) {
 }
 
 router.get("/models", (_req, res) => {
+  // The editor asks for this when it opens, which is a good moment to get ready.
+  setTimeout(() => loadAgent().catch(() => {}), 3000).unref();
   res.json({ models: availableModels().map(({ id, label, hint }) => ({ id, label, hint })) });
 });
 
@@ -49,6 +65,7 @@ router.post("/improve-prompt", rateLimit({ name: "improve", limit: 20, windowSec
   if (idea.length > 2000) throw badRequest("That idea is too long. Keep it under 2,000 characters.");
   if (availableModels().length === 0) throw new HttpError(503, "No AI key is configured on the server");
   try {
+    const { createHelper, textOf } = await loadAgent();
     const reply = await createHelper().invoke([
       { role: "system", content: IMPROVE_PROMPT },
       { role: "user", content: `<idea>\n${idea}\n</idea>` },
@@ -93,6 +110,7 @@ router.post("/invoke", ...limits, async (req, res) => {
   res.on("close", () => { if (!res.writableFinished) controller.abort(); });
 
   try {
+    const { runAgent } = await loadAgent();
     const result = await runAgent({ message: message.trim(), history, mode, modelId: model, sandboxId, emit, signal: controller.signal });
     aiRequests.inc({ mode, outcome: "ok" });
     aiTokens.inc(result.usage.tokens);

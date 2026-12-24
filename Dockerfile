@@ -33,6 +33,10 @@ COPY notification notification
 COPY Sandbox/server Sandbox/server
 COPY Sandbox/router Sandbox/router
 COPY --from=frontend /build/dist frontend/dist
+RUN mkdir /cache && chown node:node /cache
 USER node
+# Compiled code, stored in the image: the app then starts with far less CPU time.
+ENV NODE_COMPILE_CACHE=/cache
+RUN node gateway/warm.js
 EXPOSE 3000
 CMD ["node", "gateway/server.js"]

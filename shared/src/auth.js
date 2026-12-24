@@ -17,10 +17,28 @@ export function signSession(user) {
 
 export function verifySession(token) {
   try {
-    return jwt.verify(token, secret(), { algorithms: ["HS256"] });
+    const session = jwt.verify(token, secret(), { algorithms: ["HS256"] });
+    // Transfer tickets are signed with the same key but are not sessions.
+    return session.id ? session : null;
   } catch {
     return null;
   }
+}
+
+/** Permission to move one user's data to another. Issued by the auth service, valid for a minute. */
+export const signTransfer = (from, to) =>
+  jwt.sign({ purpose: "transfer", from: String(from), to: String(to) }, secret(), { expiresIn: "1m" });
+
+/** Guards the internal endpoints that each service offers for moving its own data. */
+export function requireTransfer(req, _res, next) {
+  try {
+    const ticket = jwt.verify(req.headers.authorization?.replace(/^Bearer /, "") || "", secret(), { algorithms: ["HS256"] });
+    if (ticket.purpose !== "transfer" || !ticket.from || !ticket.to) throw new Error("Not a transfer ticket");
+    req.transfer = ticket;
+  } catch {
+    throw new HttpError(403, "Invalid transfer ticket");
+  }
+  next();
 }
 
 /** Accepts the browser's httpOnly cookie, or `Authorization: Bearer` for Postman and scripts. */

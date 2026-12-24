@@ -38,6 +38,8 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci && npm test
         working-directory: Sandbox/agent
+      - run: npm ci && npm test
+        working-directory: Sandbox/host
       - run: npm ci && npm run lint && npm run build
         working-directory: Sandbox/template
 

@@ -22,3 +22,7 @@ export function sandboxUrls() {
     site: env.PUBLISH_URL_TEMPLATE || (external ? `${external}/p/{slug}/` : "http://{slug}.site.localhost/"),
   };
 }
+
+/** Another service's address. When all services share one process (Render), that is this process. */
+export const serviceUrl = (name) =>
+  trim(process.env[`${name.toUpperCase()}_API_URL`]) || `http://127.0.0.1:${process.env.PORT || 3000}`;

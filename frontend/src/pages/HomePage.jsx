@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Logo from "../components/Logo.jsx";
 import { Button, Notice } from "../components/ui.jsx";
 import { api } from "../lib/api.js";
+import { signInError } from "../lib/format.js";
 
 const parts = [
   ["Describe it", "Say what you want in plain words, in any language. The AI writes the React code and fixes its own compile errors."],
@@ -12,8 +13,7 @@ const parts = [
 export default function HomePage({ session }) {
   const [providers, setProviders] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(() =>
-    new URLSearchParams(window.location.search).has("error") ? "Sign-in did not finish. Please try again." : null);
+  const [error, setError] = useState(signInError);
 
   useEffect(() => { api.providers().then(setProviders, (failure) => setError(failure.message)); }, []);
 

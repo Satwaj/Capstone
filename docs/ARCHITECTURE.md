@@ -66,6 +66,16 @@ sequenceDiagram
 
 **One image, many services.** All backend services share an image and differ in the start command. Locally and on Render one process runs them all. On Kubernetes each has its own deployment and scales separately.
 
+**Built for a very small server.** Render's free plan gives a tenth of a CPU, so one second of work takes ten. Measured at that speed on a laptop, opening the first project after a sleep went from failing after 160 seconds to ready in 2, with the preview loaded in 7. What made the difference:
+
+- The AI libraries, the slowest to load, are loaded on first use.
+- Node's compiled code and Vite's prepared packages are made while the image is built, not when it starts.
+- Projects share one read-only set of packages, found one folder up. `npm install` in a sandbox fetches only what is missing.
+- While nobody is using the host, one blank sandbox is kept ready and handed to the next person.
+- The app answers before its databases have connected, and wakes the workspace while it is still starting itself.
+
+**Guests can become users.** When a guest signs in with Google, the auth service sends each service a signed ticket, valid for one minute, and each moves its own data. If any step fails, the person stays a guest, nothing is lost, and trying again is safe.
+
 ## Security
 
 User code is treated as hostile.
@@ -81,4 +91,4 @@ User code is treated as hostile.
 
 - On Render, sandboxes share one machine's memory. A heavy build can slow down its neighbour.
 - The sandbox service runs as a single copy, because it queues version saves in memory.
-- Guest accounts live only in the browser that made them.
+- A guest who signs out without saving to Google cannot get their projects back.

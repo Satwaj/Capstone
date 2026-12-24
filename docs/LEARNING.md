@@ -21,6 +21,8 @@ Each topic names the file to open, and a question an interviewer might ask.
 | Reconciliation loops | `Sandbox/server/src/services/sweeper.js` | What goes wrong if you rely only on events? |
 | Content-addressed storage | `Sandbox/server/src/services/checkpoints.js` | How do fifty versions fit in the space of one? |
 | Races and unique indexes | `Sandbox/server/src/models/sandbox.model.js` | Two tabs press Start together. What happens? |
+| Moving data between services | `Auth/src/routes/auth.routes.js`, `adoptGuest` | Why must the move be safe to repeat? |
+| Doing work ahead of time | `Sandbox/host/src/manager.js`, `prepareStandby` | What does a standby cost, and when is it worth it? |
 | Working without a dependency | `shared/src/rate-limit.js` | What should happen when Redis is down? |
 
 ## AI engineering

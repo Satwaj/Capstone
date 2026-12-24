@@ -16,7 +16,11 @@ RUN npm ci --omit=dev --no-audit --no-fund
 COPY agent /opt/agent
 COPY template /opt/template
 COPY host /opt/host
-RUN rm -f /opt/template/dockerfile /opt/template/.dockerignore
+RUN rm -f /opt/template/dockerfile /opt/template/.dockerignore && chmod +x /opt/host/bin/npm
+
+# Compiled code, stored in the image. Only root can change it afterwards.
+ENV NODE_COMPILE_CACHE=/opt/cache
+RUN mkdir -m 1777 /opt/cache && node warm.js && chown -R root:root /opt/cache /opt/prepared && chmod -R go-w,a+rX /opt/cache && rm -rf /var/sandboxes
 
 ENV NODE_ENV=production
 EXPOSE 8090
