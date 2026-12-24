@@ -69,10 +69,12 @@ sequenceDiagram
 **Built for a very small server.** Render's free plan gives a tenth of a CPU, so one second of work takes ten. Measured at that speed on a laptop, opening the first project after a sleep went from failing after 160 seconds to ready in 2, with the preview loaded in 7. What made the difference:
 
 - The AI libraries, the slowest to load, are loaded on first use.
-- Node's compiled code and Vite's prepared packages are made while the image is built, not when it starts.
+- Node's compiled code, and browser-ready copies of React, the icons, charts and animations, are made while the image is built. Vite never processes them again.
 - Projects share one read-only set of packages, found one folder up. `npm install` in a sandbox fetches only what is missing.
 - While nobody is using the host, one blank sandbox is kept ready and handed to the next person.
 - The app answers before its databases have connected, and wakes the workspace while it is still starting itself.
+
+**Memory is the other limit.** Everything has to fit in 512 MB. Preparing the standard packages with Vite took up to 700 MB and was repeated whenever a package was installed, which made Render restart the service. Now Vite only processes what a project adds. Installs and builds take turns, and when two people are working, a project's preview pauses while it is being published. Two heavy projects publishing together peak at about 425 MB. The local setup has the same limit, so the tests would notice if this got worse.
 
 **Guests can become users.** When a guest signs in with Google, the auth service sends each service a signed ticket, valid for one minute, and each moves its own data. If any step fails, the person stays a guest, nothing is lost, and trying again is safe.
 

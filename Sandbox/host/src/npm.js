@@ -30,6 +30,13 @@ export function missingPackages(manifest, sharedVersion, satisfies) {
 
 function main(args) {
   const npm = (list, options = {}) => spawnSync(process.execPath, [REAL_NPM, ...list], { stdio: "inherit", ...options }).status ?? 1;
+  // Installs take turns across sandboxes. After two minutes this one goes ahead anyway.
+  const install = (list, options) => {
+    const lean = [process.execPath, "--max-semi-space-size=2", "--max-old-space-size=128", REAL_NPM, ...list];
+    const run = () => spawnSync("flock", ["-E", "75", "-w", "120", process.env.HEAVY_LOCK, ...lean], { stdio: "inherit", ...options }).status ?? 1;
+    const status = process.env.HEAVY_LOCK ? run() : 75;
+    return status === 75 ? npm(list, options) : status;
+  };
   const [command = "", ...rest] = args;
   const flags = rest.filter((arg) => arg.startsWith("-"));
   const names = rest.filter((arg) => !arg.startsWith("-"));
@@ -75,7 +82,7 @@ function main(args) {
   const wanted = Object.keys(extra.dependencies);
   if (wanted.length || REMOVE.has(command)) {
     // Peer packages such as React come from the shared set, so npm must not fetch a second copy.
-    const status = npm(["install", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"], { cwd: store });
+    const status = install(["install", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"], { cwd: store });
     if (status !== 0) return status;
   }
 

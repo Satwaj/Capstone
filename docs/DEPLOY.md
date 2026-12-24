@@ -50,7 +50,7 @@ https://capstone-app.onrender.com/api/auth/google/callback
 
 - Free services sleep after 15 minutes without visitors. The next visit takes about a minute.
 - Work is not lost when a service sleeps. Versions are in MongoDB, and the project is restored when it is opened again.
-- The free plan has 512 MB of memory, so `MAX_SANDBOXES` is low. On a larger plan, raise it by one for each extra 200 MB.
+- The free plan has 512 MB of memory, so `MAX_SANDBOXES` is 2. On a larger plan, raise it by one for each extra 200 MB.
 - Sandboxes on Render are separated by Linux users, not by containers. That suits a demo. For strangers in large numbers, use Kubernetes.
 
 ## Frontend on Vercel (optional)

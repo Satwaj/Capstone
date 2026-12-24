@@ -1,5 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
+import { createReadStream, readdirSync } from "node:fs";
 import http from "node:http";
+import path from "node:path";
+import { pipeline } from "node:stream";
 import { createProxyServer } from "httpxy";
 import { SandboxManager } from "./src/manager.js";
 
@@ -20,6 +23,8 @@ if (!HOST_KEY || HOST_KEY.length < 16) {
 }
 delete process.env.WORKSPACE_HOST_KEY;
 
+const PREPARED = "/opt/prepared/development"; // made by prepare.js
+const prepared = new Set(readdirSync(PREPARED));
 const API_URL = process.env.API_URL?.replace(/\/$/, "");
 const manager = new SandboxManager({
   maxSandboxes: Number(process.env.MAX_SANDBOXES) || 2,
@@ -66,6 +71,25 @@ async function readJson(req) {
   return JSON.parse(body || "{}");
 }
 
+/**
+ * The standard packages (React, icons, charts) are the same for every project. They are sent
+ * straight from disk, compressed and cacheable, so they cost Vite nothing.
+ */
+function servePrepared(req, res) {
+  const file = req.url.match(/^\/s\/[0-9a-f-]{36}\/preview\/@fs\/opt\/prepared\/development\/([\w-]+\.js)(\?.*)?$/)?.[1];
+  if (!file || !prepared.has(file)) return false;
+  const gzip = /\bgzip\b/.test(req.headers["accept-encoding"] || "");
+  res.writeHead(200, {
+    "Content-Type": "text/javascript",
+    "Cache-Control": "public, max-age=86400",
+    "Access-Control-Allow-Origin": "*",
+    Vary: "Accept-Encoding",
+    ...(gzip ? { "Content-Encoding": "gzip" } : {}),
+  });
+  pipeline(createReadStream(path.join(PREPARED, gzip ? `${file}.gz` : file)), res, () => {});
+  return true;
+}
+
 /** Finds which sandbox process a URL belongs to. */
 function route(req) {
   const match = req.url.match(/^\/s\/([0-9a-f-]{36})\/(agent|preview)(\/.*)?$/);
@@ -76,7 +100,7 @@ function route(req) {
   sandbox.lastActive = Date.now();
   if (kind === "agent") {
     req.url = rest || "/";
-    return { target: `http://127.0.0.1:${sandbox.agentPort}` };
+    return { target: `http://127.0.0.1:${sandbox.agentPort}`, building: req.method === "POST" && req.url === "/build" && sandbox };
   }
   // Vite was started with this path as its base, so it needs the full URL.
   return { target: `http://127.0.0.1:${sandbox.previewPort}` };
@@ -126,9 +150,11 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith("/host/")) return await handleManagement(req, res, pathname);
     if (pathname.startsWith("/p/")) return await handlePublished(req, res);
 
+    if (servePrepared(req, res)) return undefined;
     const destination = route(req);
     if (!destination || destination.missing) return json(res, 404, { message: "This sandbox is not running" });
-    await proxy.web(req, res, destination);
+    if (destination.building) await manager.makeRoomForBuild(destination.building, res);
+    await proxy.web(req, res, { target: destination.target });
   } catch (error) {
     if (!error.status) console.error(error.message);
     if (error.status) return json(res, error.status, { message: error.message });
@@ -141,7 +167,7 @@ server.on("upgrade", async (req, socket, head) => {
   const destination = route(req);
   if (!destination?.target) return socket.destroy();
   try {
-    await proxy.ws(req, socket, destination, head);
+    await proxy.ws(req, socket, { target: destination.target }, head);
   } catch {
     socket.destroy();
   }

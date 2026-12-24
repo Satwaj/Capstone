@@ -206,9 +206,10 @@ export class Workspace {
   /** Production build with relative URLs, so the result works under any path. */
   async build() {
     const outDir = path.join(this.root, "dist");
-    const result = await this.exec(`PATH="$PWD/node_modules/.bin:$PWD/../node_modules/.bin:$PATH" vite build --base ./ --outDir dist --emptyOutDir`, {
-      timeout: 180_000,
-    });
+    // The workspace host has its own build script that needs less memory. In a pod the project's Vite is used.
+    const script = process.env.BUILD_SCRIPT;
+    const command = script ? `flock -w 120 "$HEAVY_LOCK" node --max-semi-space-size=2 --max-old-space-size=128 "${script}"` : "node_modules/.bin/vite build --base ./ --outDir dist --emptyOutDir";
+    const result = await this.exec(command, { timeout: 180_000 });
     if (result.exitCode !== 0) {
       throw new WorkspaceError(result.timedOut ? "The build timed out" : `Build failed:\n${result.output.slice(-3000)}`, 422);
     }
@@ -221,6 +222,12 @@ export class Workspace {
    * Finds syntax errors and bad imports in milliseconds, without a full build.
    */
   async diagnostics(previewUrl) {
+    // The preview may be restarting, for example after a build. Wait for it instead of reporting an error.
+    const deadline = Date.now() + 25_000;
+    while (!(await fetch(previewUrl, { signal: AbortSignal.timeout(10_000) }).then(() => true, () => false))) {
+      if (Date.now() > deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
     const sources = (await this.walk()).filter((f) => /^(src\/.*\.(jsx?|tsx?|css)|index\.html)$/.test(f.path)).slice(0, 150);
     const errors = [];
     for (const { path: file } of sources) {

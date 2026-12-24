@@ -191,6 +191,14 @@ router.post("/project/:projectId/checkpoints/:checkpointId/restore", async (req,
 
 /* Publishing */
 
+// One build at a time: on a small server, two together could use up its memory.
+let lastBuild = Promise.resolve();
+function buildInTurn(sandboxId) {
+  const build = lastBuild.then(() => agentRequest(sandboxId, "/build", { method: "POST", timeout: 200_000 }));
+  lastBuild = build.catch(() => {});
+  return build;
+}
+
 const slugFor = (title) => {
   const words = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   return `${words || "site"}-${randomBytes(3).toString("hex")}`;
@@ -198,7 +206,7 @@ const slugFor = (title) => {
 
 router.post("/project/:projectId/publish", rateLimit({ name: "publish", limit: 10, windowSec: 600 }), async (req, res) => {
   const sandbox = await liveSandbox(req.project);
-  const { files } = await agentRequest(sandbox._id, "/build", { method: "POST", timeout: 200_000 });
+  const { files } = await buildInTurn(sandbox._id);
   const checkpoint = await saveFiles(req.project._id, files, { label: "Published site", kind: "publish" });
   req.project.published = { slug: req.project.published?.slug || slugFor(req.project.title), checkpoint: checkpoint._id, at: new Date() };
   await req.project.save();

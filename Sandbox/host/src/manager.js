@@ -9,9 +9,12 @@ const run = promisify(execFile);
 const TEMPLATE = process.env.TEMPLATE_DIR || "/opt/template";
 const AGENT = process.env.AGENT_DIR || "/opt/agent";
 const ROOT = process.env.SANDBOX_ROOT || "/var/sandboxes";
-const PREPARED = process.env.PREPARED_DIR || "/opt/prepared"; // Vite's prepared packages, made by warm.js
 const PREVIEW = fileURLToPath(new URL("./preview.js", import.meta.url));
+const BUILD = fileURLToPath(new URL("./build.js", import.meta.url));
 const BIN = fileURLToPath(new URL("../bin", import.meta.url));
+const HEAVY_LOCK = "/run/lock/heavy"; // held while installing packages or building, so sandboxes take turns
+// Node assumes a large machine by default. These settings trade a little speed for much less memory.
+const LEAN = ["--max-semi-space-size=2"];
 const FIRST_UID = 20000;
 const FIRST_PORT = 21000;
 const RESERVE_MS = 60_000;
@@ -52,6 +55,8 @@ export class SandboxManager {
     if (process.getuid() !== 0) throw new Error("The workspace host must start as root to isolate sandboxes");
     await fs.rm(ROOT, { recursive: true, force: true });
     await fs.mkdir(ROOT, { recursive: true, mode: 0o711 });
+    await fs.writeFile(HEAVY_LOCK, "");
+    await fs.chmod(HEAVY_LOCK, 0o666);
     setInterval(() => this.stopIdle(), 60_000).unref();
   }
 
@@ -192,7 +197,6 @@ export class SandboxManager {
       recursive: true,
       filter: (source) => source !== path.join(TEMPLATE, "node_modules"),
     });
-    await fs.cp(PREPARED, path.join(home, ".vite"), { recursive: true }).catch((error) => { if (error.code !== "ENOENT") throw error; });
     const files = await fs.readdir(home, { recursive: true });
     await Promise.all([home, ...files.map((file) => path.join(home, file))].map((file) => fs.lchown(file, uid, uid)));
     // Linked last: a recursive listing follows links, and the shared packages must stay owned by root.
@@ -211,38 +215,48 @@ export class SandboxManager {
       npm_config_cache: path.join(home, ".npm"),
       npm_config_update_notifier: "false",
       // Vite's compiler starts a thread per core of the machine, far more than a small instance may use.
-      RAYON_NUM_THREADS: "2",
-      TOKIO_WORKER_THREADS: "2",
+      RAYON_NUM_THREADS: "1",
+      TOKIO_WORKER_THREADS: "1",
+      MALLOC_ARENA_MAX: "2",
+      HEAVY_LOCK,
       ...(process.env.NODE_COMPILE_CACHE ? { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE } : {}),
     };
     const start = (args, extra) => spawn(process.execPath, args, {
       cwd: dir, uid, gid: uid, detached: true, stdio: ["ignore", "ignore", "inherit"], env: { ...env, ...extra },
     });
 
-    this.supervise(sandbox, () => start(["--max-old-space-size=96", path.join(AGENT, "server.js")], {
+    this.supervise(sandbox, () => start([...LEAN, "--max-old-space-size=64", path.join(AGENT, "server.js")], {
       AGENT_TOKEN: token,
       HOST: "127.0.0.1",
       PORT: String(agentPort),
       WORKSPACE_DIR: dir,
+      BUILD_SCRIPT: BUILD,
       PREVIEW_INTERNAL_URL: `http://127.0.0.1:${previewPort}${base}`,
     }));
-    this.supervise(sandbox, () => start(["--max-old-space-size=192", PREVIEW], { PORT: String(previewPort), PREVIEW_BASE: base }));
+    sandbox.preview = this.supervise(sandbox, () => start([...LEAN, "--max-old-space-size=128", PREVIEW], { PORT: String(previewPort), PREVIEW_BASE: base }));
   }
 
-  /** Restarts a process that dies, for example when the user breaks vite.config.js. */
+  /**
+   * Restarts a process that dies, for example when the user breaks vite.config.js.
+   * Returns controls to pause it and start it again.
+   */
   supervise(sandbox, start) {
     let delay = 1000;
+    let paused = false;
+    let current;
     const launch = () => {
-      if (sandbox.stopped) return;
+      if (sandbox.stopped || paused || current) return;
       const startedAt = Date.now();
       const child = start();
+      current = child;
       sandbox.children.add(child);
       let ended = false;
       const restart = () => {
         if (ended) return;
         ended = true;
         sandbox.children.delete(child);
-        if (sandbox.stopped) return;
+        current = undefined;
+        if (sandbox.stopped || paused) return;
         // Something that keeps failing is retried less and less often, to leave the CPU for others.
         delay = Date.now() - startedAt > 60_000 ? 1000 : Math.min(delay * 2, 20_000);
         setTimeout(launch, delay).unref();
@@ -251,6 +265,31 @@ export class SandboxManager {
       child.on("exit", restart);
     };
     launch();
+
+    return {
+      async pause() {
+        paused = true;
+        const child = current;
+        if (!child) return;
+        const exited = new Promise((resolve) => child.once("exit", resolve));
+        child.kill("SIGKILL");
+        await exited;
+      },
+      resume() {
+        paused = false;
+        launch();
+      },
+    };
+  }
+
+  /**
+   * A publish build needs about as much memory as a preview. With several people working, the
+   * project's own preview makes room for its build and comes back as soon as it is finished.
+   */
+  async makeRoomForBuild(sandbox, res) {
+    if (this.size < 2 || !sandbox.preview) return;
+    await sandbox.preview.pause();
+    res.once("close", () => sandbox.preview.resume());
   }
 
   async destroy(id) {
