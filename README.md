@@ -2,6 +2,8 @@
 
 Describe an app, watch an AI build it, edit the code yourself, restyle it, and publish it. All in the browser.
 
+📖 **[Read the case study](https://satwaj.vercel.app/work/ai-cloud-sandbox-ide)** · 🌐 **[My portfolio](https://satwaj.vercel.app)**
+
 ## What it does
 
 - **AI chat** that writes and edits the project's files, checks that the app compiles, and repairs its own mistakes. Every AI change can be undone.
