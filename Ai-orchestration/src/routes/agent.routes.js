@@ -93,7 +93,8 @@ router.post("/invoke", ...limits, async (req, res) => {
   if (!["build", "ask"].includes(mode)) throw badRequest("Unknown mode");
   if (!isValidObjectId(projectId)) throw badRequest("Invalid project id");
   // Only the sandbox's owner is ever given its token, so this proves ownership.
-  if (!verifySandboxToken(sandboxId, sandboxToken)) throw new HttpError(403, "You do not have access to this sandbox");
+  const sandbox = { sandboxId, projectId };
+  if (!verifySandboxToken(sandbox, sandboxToken)) throw new HttpError(403, "You do not have access to this sandbox");
   if (availableModels().length === 0) throw new HttpError(503, "No AI key is configured on the server");
 
   const scope = { user: req.user.id, project: projectId };
@@ -117,7 +118,7 @@ router.post("/invoke", ...limits, async (req, res) => {
 
   try {
     const { runAgent } = await loadAgent();
-    const result = await runAgent({ message: message.trim(), history, mode, modelId: model, sandboxId, emit, signal: controller.signal });
+    const result = await runAgent({ message: message.trim(), history, mode, modelId: model, sandbox, emit, signal: controller.signal });
     aiRequests.inc({ mode, outcome: "ok" });
     aiTokens.inc(result.usage.tokens);
     const reply = result.reply || "Done.";

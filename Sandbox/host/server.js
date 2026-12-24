@@ -111,6 +111,10 @@ async function handleManagement(req, res, pathname) {
   const id = pathname.split("/")[3];
   if (req.method === "GET" && !id) return json(res, 200, { sandboxes: manager.list() });
   if (req.method === "POST" && id === "reserve") return json(res, 200, { id: manager.reserve() });
+  if (req.method === "POST" && pathname.endsWith("/token")) {
+    manager.remember(id, (await readJson(req)).token);
+    return json(res, 200, { id });
+  }
   if (req.method === "POST" && !id) {
     const body = await readJson(req);
     await manager.create(body.id, body.token);
@@ -132,6 +136,7 @@ async function handlePublished(req, res) {
   }
   const upstream = await fetch(`${API_URL}/api/sandbox/public${req.url.slice(2)}`, {
     redirect: "manual",
+    headers: { Accept: req.headers.accept || "*/*" },
     signal: AbortSignal.timeout(60_000),
   });
   const headers = { "X-Content-Type-Options": "nosniff" };

@@ -162,6 +162,14 @@ export class SandboxManager {
     }
   }
 
+  /** The key changes when a sandbox is handed to another project. */
+  remember(id, token) {
+    const sandbox = this.sandboxes.get(id);
+    if (!sandbox) throw fail(404, "This sandbox is not running");
+    if (typeof token !== "string" || token.length < 20) throw fail(400, "Invalid token");
+    sandbox.token = token;
+  }
+
   callAgent({ agentPort, token }, route, options) {
     return fetch(`http://127.0.0.1:${agentPort}${route}`, {
       ...options,

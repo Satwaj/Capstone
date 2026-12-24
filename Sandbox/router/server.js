@@ -36,6 +36,7 @@ function route(req) {
 async function servePublished(req, res, slug) {
   const upstream = await fetch(`${SANDBOX_API}/api/sandbox/public/${slug}${req.url}`, {
     redirect: "manual",
+    headers: { Accept: req.headers.accept || "*/*" },
     signal: AbortSignal.timeout(30_000),
   });
   const headers = { "X-Content-Type-Options": "nosniff" };

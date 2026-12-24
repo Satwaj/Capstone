@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { HttpError, agentRequest, fillTemplate, log, sandboxStart, sandboxToken, sandboxUrls } from "@capstone/shared";
 import Project from "../models/project.model.js";
-import Sandbox from "../models/sandbox.model.js";
+import Sandbox, { target } from "../models/sandbox.model.js";
 import runtime from "../runtime/index.js";
 import { latestCheckpoint, loadFiles, saveFromSandbox } from "./checkpoints.js";
 import { templateFiles } from "./templates.js";
@@ -26,7 +26,7 @@ export const present = (sandbox) => ({
   status: sandbox.status,
   error: sandbox.error,
   expiresAt: sandbox.expiresAt,
-  agentToken: sandboxToken(sandbox._id),
+  agentToken: sandboxToken(target(sandbox)),
   ...urls(sandbox._id),
 });
 
@@ -38,7 +38,7 @@ export const present = (sandbox) => ({
 export async function start(project, userId) {
   const existing = await Sandbox.findOne({ project: project._id, active: true });
   if (existing) {
-    if (["starting", "waiting"].includes(existing.status) || (await isAlive(existing._id))) return touch(existing);
+    if (["starting", "waiting"].includes(existing.status) || (await isAlive(existing))) return touch(existing);
     await stop(existing, { save: false });
   }
   await Project.updateOne({ _id: project._id }, { lastOpenedAt: new Date() });
@@ -46,10 +46,14 @@ export async function start(project, userId) {
   // Someone who gives up waiting for one project and opens another should not stand in line twice.
   await Sandbox.updateMany({ user: userId, active: true, status: "waiting" }, { status: "stopped", active: false });
   const mine = await Sandbox.find({ user: userId, active: true }).sort({ lastSeenAt: 1 });
+  const same = mine.find((sandbox) => String(sandbox.project) === String(project._id));
+  if (same) return same; // the same project was opened twice at once
   if (mine.length >= MAX_PER_USER) {
-    const reused = await reuse(mine[0], project);
+    // Still starting for another project? Letting it finish and reusing it beats beginning again.
+    const candidate = await whenStarted(mine[0]);
+    const reused = candidate && (await reuse(candidate, project));
     if (reused) return reused;
-    await stop(mine[0]);
+    await stop(candidate || mine[0]);
   }
 
   const ready = await runtime.reserve?.().catch(() => null);
@@ -64,10 +68,19 @@ export async function start(project, userId) {
   return sandbox;
 }
 
+async function whenStarted(sandbox) {
+  let current = sandbox;
+  for (let waited = 0; current?.status === "starting" && waited < 20_000; waited += 400) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    current = await Sandbox.findOne({ _id: sandbox._id, active: true });
+  }
+  return current;
+}
+
 /** Gives a running sandbox to another project of the same person. Returns null if that is not possible. */
 async function reuse(sandbox, project) {
   // With S3 the pod is tied to one project's folder in the bucket.
-  if (sandbox.status !== "running" || process.env.S3_BUCKET || !(await isAlive(sandbox._id))) return null;
+  if (sandbox.status !== "running" || process.env.S3_BUCKET || !(await isAlive(sandbox))) return null;
   await saveBeforeLeaving(sandbox);
   const moved = await Sandbox.findOneAndUpdate(
     { _id: sandbox._id, active: true, status: "running", project: sandbox.project },
@@ -75,8 +88,22 @@ async function reuse(sandbox, project) {
     { returnDocument: "after" },
   );
   if (!moved) return null;
+  try {
+    // From here on the previous project's key no longer opens this sandbox.
+    await changeKey(sandbox, moved);
+  } catch (error) {
+    log.warn("Could not hand over the sandbox, starting a new one", { sandboxId: sandbox._id, reason: error.message });
+    await Sandbox.updateOne({ _id: sandbox._id }, { status: "stopped", active: false });
+    return null;
+  }
   inBackground(moved, () => fill(moved, project, { reused: true }));
   return moved;
+}
+
+async function changeKey(before, after) {
+  const token = sandboxToken(target(after));
+  await agentRequest(target(before), "/token", { method: "POST", body: { token }, timeout: 20_000 });
+  await runtime.remember?.({ sandboxId: after._id, token });
 }
 
 /** Runs the slow part without holding the request open. The browser follows along by asking for the status. */
@@ -109,7 +136,7 @@ async function createAndFill(sandbox, project) {
     await new Promise((resolve) => setTimeout(resolve, WAIT_STEP_MS));
   }
   await Sandbox.updateOne({ _id: sandbox._id, active: true }, { status: "starting" });
-  await waitUntilAlive(sandbox._id);
+  await waitUntilAlive(sandbox);
   await fill(sandbox, project);
 }
 
@@ -140,7 +167,7 @@ async function fill(sandbox, project, { reused = false } = {}) {
     // A checkpoint is the whole project, so extra files are removed. A starter only adds to the base,
     // which a reused sandbox has to put back first.
     const body = { files, prune: Boolean(checkpoint), reset: reused && !checkpoint };
-    await persistently(sandbox._id, () => agentRequest(sandbox._id, "/restore", { method: "POST", body, timeout: 60_000 }));
+    await persistently(sandbox, () => agentRequest(target(sandbox), "/restore", { method: "POST", body, timeout: 60_000 }));
   }
 
   const updated = await Sandbox.updateOne({ _id: sandbox._id, active: true }, { status: "running", lastSeenAt: new Date(), expiresAt: expiry() });
@@ -158,24 +185,24 @@ async function fill(sandbox, project, { reused = false } = {}) {
 }
 
 /** Repeats a request that failed because the sandbox was briefly unreachable. Restoring files twice is harmless. */
-async function persistently(sandboxId, request) {
+async function persistently(sandbox, request) {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await request();
     } catch (error) {
       if (attempt >= 4 || ![502, 503].includes(error.status)) throw error;
-      log.warn("Sandbox unreachable, trying again", { sandboxId, attempt });
-      await waitUntilAlive(sandboxId);
+      log.warn("Sandbox unreachable, trying again", { sandboxId: sandbox._id, attempt });
+      await waitUntilAlive(sandbox);
     }
   }
 }
 
-const isAlive = (id) => agentRequest(id, "/status", { timeout: 8000 }).then(() => true, () => false);
+const isAlive = (sandbox) => agentRequest(target(sandbox), "/status", { timeout: 8000 }).then(() => true, () => false);
 
-async function waitUntilAlive(id) {
+async function waitUntilAlive(sandbox) {
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if (await isAlive(id)) return;
+    if (await isAlive(sandbox)) return;
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   throw new HttpError(504, "The sandbox took too long to start. Please try again.");

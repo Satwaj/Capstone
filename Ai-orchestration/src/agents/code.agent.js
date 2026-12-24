@@ -19,12 +19,12 @@ export const textOf = (content) =>
  * Runs one request to the end. In Build mode it then compiles the project itself and,
  * if the model left errors behind, sends them back for up to two repair rounds.
  */
-export async function runAgent({ message, history, mode, modelId, sandboxId, emit, signal }) {
+export async function runAgent({ message, history, mode, modelId, sandbox, emit, signal }) {
   const models = createModels(modelId);
   const usage = { calls: 0, tokens: 0 };
   const changed = new Set();
   const run = { closing: null, failed: false };
-  const tools = createTools({ sandboxId, emit, signal, changed, run })[mode];
+  const tools = createTools({ sandbox, emit, signal, changed, run })[mode];
 
   const agent = createAgent({
     model: models[0],
@@ -33,7 +33,7 @@ export async function runAgent({ message, history, mode, modelId, sandboxId, emi
     middleware: [finishEarly(run), resilientModel({ models, emit, signal, usage })],
   });
 
-  const context = await projectContext(sandboxId, message, signal);
+  const context = await projectContext(sandbox, message, signal);
   let messages = [...history, { role: "user", content: `${context}\n\nRequest: ${message}` }];
   let reply = "";
 
@@ -67,15 +67,15 @@ export async function runAgent({ message, history, mode, modelId, sandboxId, emi
     if (run.closing) reply = run.closing;
 
     if (mode === "ask" || changed.size === 0 || attempt >= MAX_REPAIRS) break;
-    const result = await agentRequest(sandboxId, "/diagnostics", { signal, timeout: 60_000 }).catch(() => null);
+    const result = await agentRequest(sandbox, "/diagnostics", { signal, timeout: 60_000 }).catch(() => null);
     if (!result || result.ok) break;
 
-    log.info("Repairing AI output", { sandboxId, attempt: attempt + 1, errors: result.errors.length });
+    log.info("Repairing AI output", { ...sandbox, attempt: attempt + 1, errors: result.errors.length });
     emit({ type: "repair", attempt: attempt + 1 });
     emit({ type: "text-reset" });
     messages = [...state.messages, { role: "user", content: repairPrompt(result.errors) }];
   }
 
-  log.info("AI request finished", { sandboxId, mode, ...usage, files: changed.size });
+  log.info("AI request finished", { ...sandbox, mode, ...usage, files: changed.size });
   return { reply: reply.trim(), files: [...changed], usage };
 }

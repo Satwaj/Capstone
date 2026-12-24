@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { agentRequest, notFound } from "@capstone/shared";
+import { HttpError, agentRequest, notFound } from "@capstone/shared";
 import { Blob, Checkpoint } from "../models/checkpoint.model.js";
 import Project from "../models/project.model.js";
+import { stillHolds, target } from "../models/sandbox.model.js";
 
 const KEEP = 50;
 
@@ -65,7 +66,9 @@ async function store(projectId, files, { label, kind }) {
 
 /** Saves the live state of a sandbox. Returns the newest checkpoint when nothing has changed. */
 export async function saveFromSandbox(sandbox, { label, kind }) {
-  const { files, revision } = await agentRequest(sandbox._id, "/export", { timeout: 60_000 });
+  const { files, revision } = await agentRequest(target(sandbox), "/export", { timeout: 60_000 });
+  // The files were read while the sandbox may just have been handed to another project.
+  if (!(await stillHolds(sandbox))) throw new HttpError(409, "This project was closed while it was being saved");
   const latest = await latestCheckpoint(sandbox.project);
   let checkpoint = latest;
   if (!latest || !sameFiles(latest, files) || (kind === "manual" && latest.kind === "auto")) {

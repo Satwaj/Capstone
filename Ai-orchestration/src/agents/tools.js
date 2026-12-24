@@ -29,11 +29,11 @@ export function applyEdits(content, edits) {
  * Tools for one request. `emit` reports progress to the browser and `changed`
  * collects the paths that were touched.
  */
-export function createTools({ sandboxId, emit, signal, changed, run: progress }) {
+export function createTools({ sandbox, emit, signal, changed, run: progress }) {
   const closing = z.string().optional().describe("If this call completes the request, one or two sentences telling the user what changed. The run then ends.");
   const finish = (message) => { if (message?.trim()) progress.closing = message.trim(); };
 
-  const call = (path, options) => agentRequest(sandboxId, path, { signal, ...options });
+  const call = (path, options) => agentRequest(sandbox, path, { signal, ...options });
 
   /** Shows a step in the chat, and returns failures to the model as text so it can recover. */
   const define = (name, description, schema, describe, run) =>

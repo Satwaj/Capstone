@@ -29,12 +29,12 @@ export function rankFiles(files, message) {
  * Sends the file list and likely files with the question. This saves the two model calls
  * (list, then read) that nearly every request used to begin with.
  */
-export async function projectContext(sandboxId, message, signal) {
-  const files = (await agentRequest(sandboxId, "/list-files", { signal })).files.filter((path) => !HIDDEN.test(path));
+export async function projectContext(sandbox, message, signal) {
+  const files = (await agentRequest(sandbox, "/list-files", { signal })).files.filter((path) => !HIDDEN.test(path));
   const wanted = rankFiles(files, message);
   let contents = [];
   if (wanted.length) {
-    ({ files: contents } = await agentRequest(sandboxId, `/read-files?files=${encodeURIComponent(wanted.join(","))}`, { signal }));
+    ({ files: contents } = await agentRequest(sandbox, `/read-files?files=${encodeURIComponent(wanted.join(","))}`, { signal }));
   }
 
   // Editing the placeholder page leaves pieces of it behind, so for a new site it is not even shown.

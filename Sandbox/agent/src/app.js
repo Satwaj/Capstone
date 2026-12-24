@@ -50,6 +50,7 @@ export function createAgent({ root, previewUrl, token }) {
   app.post("/token", (req, res) => {
     if (typeof req.body?.token !== "string" || req.body.token.length < 20) throw new WorkspaceError("Invalid token");
     expected = Buffer.from(req.body.token);
+    io.disconnectSockets(true); // terminals opened with the old key
     res.json({ ok: true });
   });
 

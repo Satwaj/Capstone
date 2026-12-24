@@ -69,7 +69,11 @@ export const api = {
 
 /** File operations, sent straight to the agent inside the sandbox. */
 export function agentApi({ agentUrl, agentToken }) {
-  const call = (path, options) => request(agentUrl + path, { ...options, headers: { Authorization: `Bearer ${agentToken}` } });
+  const call = (path, options) =>
+    request(agentUrl + path, { ...options, headers: { Authorization: `Bearer ${agentToken}` } }).catch((error) => {
+      if (error.status === 401) throw new ApiError(401, "You opened another project, so this one was closed. Your saved work is safe. Reload the page to open it again.");
+      throw error;
+    });
   return {
     status: () => call("/status"),
     list: async () => (await call("/list-files")).files,

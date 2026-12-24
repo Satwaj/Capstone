@@ -1,6 +1,6 @@
 import { activeSandboxes, agentRequest, log } from "@capstone/shared";
 import Project from "../models/project.model.js";
-import Sandbox from "../models/sandbox.model.js";
+import Sandbox, { target } from "../models/sandbox.model.js";
 import runtime from "../runtime/index.js";
 import { saveFromSandbox } from "./checkpoints.js";
 import { stop } from "./sandboxes.js";
@@ -45,7 +45,7 @@ async function sweep() {
 
 async function autosave(sandbox) {
   const [{ revision }, project] = await Promise.all([
-    agentRequest(sandbox._id, "/status", { timeout: 10_000 }),
+    agentRequest(target(sandbox), "/status", { timeout: 10_000 }),
     Project.findById(sandbox.project, "lastRevision").lean(),
   ]);
   if (project && project.lastRevision !== revision) await saveFromSandbox(sandbox, { label: "Autosave", kind: "auto" });

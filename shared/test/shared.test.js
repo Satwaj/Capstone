@@ -7,11 +7,15 @@ const { isSandboxId, rateLimit, requireAdmin, requireAuth, requireTicket, sandbo
 const id = "3f0c1c9e-7a40-4d1b-9a53-0f5f1c1f2a77";
 const other = "3f0c1c9e-7a40-4d1b-9a53-0f5f1c1f2a78";
 
-test("a sandbox token only opens its own sandbox", () => {
-  assert.equal(verifySandboxToken(id, sandboxToken(id)), true);
-  assert.equal(verifySandboxToken(other, sandboxToken(id)), false);
-  assert.equal(verifySandboxToken(id, ""), false);
-  assert.equal(verifySandboxToken(id, undefined), false);
+test("a sandbox token opens one sandbox, and only for the project in it", () => {
+  const mine = { sandboxId: id, projectId: "p1" };
+  const token = sandboxToken(mine);
+  assert.equal(verifySandboxToken(mine, token), true);
+  assert.equal(verifySandboxToken({ ...mine, sandboxId: other }, token), false);
+  assert.equal(verifySandboxToken({ ...mine, projectId: "p2" }, token), false, "the previous project's key must stop working");
+  assert.equal(verifySandboxToken({ sandboxId: id }, token), false);
+  assert.equal(verifySandboxToken(mine, ""), false);
+  assert.equal(verifySandboxToken(mine, undefined), false);
 });
 
 test("ids that could redirect an internal request are rejected", () => {

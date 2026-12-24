@@ -186,7 +186,9 @@ try {
     assert.equal((await agent("/diagnostics")).ok, true);
   });
   await check("publish, open and unpublish", async () => {
-    const { published } = await api(`${projectPath}/publish`, { method: "POST" });
+    // Pressed twice, as happens when a build takes a moment: both must give the same link.
+    const [{ published }, again] = await Promise.all([0, 1].map(() => api(`${projectPath}/publish`, { method: "POST" })));
+    assert.equal(again.published.url, published.url, "publishing twice changed the link");
     const html = Buffer.from(await anonymous("", { base: published.url })).toString();
     const script = html.match(/src="\.\/(assets\/[^"]+\.js)"/)[1];
     await anonymous(script, { base: published.url });
@@ -227,8 +229,10 @@ try {
     const { files } = await client(again.agentToken)("/list-files", { base: again.agentUrl });
     assert.ok(files.includes("src/kept.js"));
   });
-} catch {
-  // Already reported by check().
+} catch (error) {
+  // Failures inside check() are already reported. Anything else must not pass silently.
+  if (!process.exitCode) console.error(`  FAIL  ${error.message}`);
+  process.exitCode = 1;
 } finally {
   if (project) await check("delete project", () => api(`/api/sandbox/project/${project._id}`, { method: "DELETE" })).catch(() => {});
   console.log(`${passed} checks passed${process.exitCode ? ", with failures" : ""}`);

@@ -48,7 +48,7 @@ export function podManifest({ sandboxId, projectId, restoreFromS3 = false }) {
       imagePullPolicy: PULL_POLICY,
       ports: [{ containerPort: 3000 }],
       securityContext: containerSecurity,
-      env: [{ name: "AGENT_TOKEN", value: sandboxToken(sandboxId) }, { name: "HOME", value: "/tmp" }],
+      env: [{ name: "AGENT_TOKEN", value: sandboxToken({ sandboxId, projectId: String(projectId) }) }, { name: "HOME", value: "/tmp" }],
       readinessProbe: { httpGet: { path: "/health", port: 3000 }, periodSeconds: 2 },
       resources: { requests: { cpu: "100m", memory: "128Mi" }, limits: { cpu: "1", memory: "1Gi" } },
       volumeMounts: workspaceMount,

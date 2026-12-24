@@ -4,8 +4,8 @@ import { fillTemplate, sandboxUrls } from "./urls.js";
 
 const agentBase = (id) => fillTemplate(sandboxUrls().agentInternal, { id });
 
-/** Calls the agent running inside a sandbox. */
-export async function agentRequest(sandboxId, path, { method = "GET", body, timeout = 30_000, signal } = {}) {
+/** Calls the agent inside a sandbox, on behalf of the project that is in it. */
+export async function agentRequest({ sandboxId, projectId }, path, { method = "GET", body, timeout = 30_000, signal } = {}) {
   if (!isSandboxId(sandboxId)) throw new HttpError(400, "Invalid sandbox id");
 
   const deadline = AbortSignal.timeout(timeout);
@@ -14,7 +14,7 @@ export async function agentRequest(sandboxId, path, { method = "GET", body, time
     response = await fetch(agentBase(sandboxId) + path, {
       method,
       headers: {
-        Authorization: `Bearer ${sandboxToken(sandboxId)}`,
+        Authorization: `Bearer ${sandboxToken({ sandboxId, projectId })}`,
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,

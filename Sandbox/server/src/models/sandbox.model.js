@@ -20,4 +20,12 @@ sandboxSchema.index({ project: 1 }, { unique: true, partialFilterExpression: { a
 sandboxSchema.index({ user: 1, active: 1 });
 sandboxSchema.index({ updatedAt: 1 }, { expireAfterSeconds: 7 * 24 * 60 * 60, partialFilterExpression: { active: false } });
 
-export default db.connection.model("sandbox", sandboxSchema);
+/** Which sandbox to talk to, and for which project. Both are needed to get in. */
+export const target = (sandbox) => ({ sandboxId: sandbox._id, projectId: String(sandbox.project) });
+
+const Sandbox = db.connection.model("sandbox", sandboxSchema);
+
+/** False once the sandbox has been handed to another project, or has stopped. */
+export const stillHolds = (sandbox) => Sandbox.exists({ _id: sandbox._id, project: sandbox.project, active: true });
+
+export default Sandbox;

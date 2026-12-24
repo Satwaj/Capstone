@@ -7,7 +7,7 @@ import { HttpError, agentRequest, badRequest, fillTemplate, notFound, rateLimit,
 import adminRouter from "./admin.routes.js";
 import { Checkpoint } from "../models/checkpoint.model.js";
 import Project from "../models/project.model.js";
-import Sandbox from "../models/sandbox.model.js";
+import Sandbox, { stillHolds, target } from "../models/sandbox.model.js";
 import {
   compare, findCheckpoint, latestCheckpoint, loadFiles, readBlob, saveFiles, saveFromSandbox,
 } from "../services/checkpoints.js";
@@ -30,12 +30,19 @@ function presentProject(project, live) {
   };
 }
 
+const NOT_PUBLISHED = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Site not found</title>
+<body style="margin:0;min-height:100vh;display:grid;place-content:center;padding:24px;font:16px/1.5 system-ui,sans-serif;color:#292524;background:#fafaf9">
+<h1 style="font-size:24px;margin:0 0 8px">This site is not online</h1><p style="margin:0;max-width:38ch;color:#57534e">Its owner may have taken it offline or deleted the project. If it is yours, open the project and press Publish to get the current link.</p></body></html>`;
+
 /* ── Published sites: public, no sign-in ─────────────────────────────────── */
 
 router.get("/public/:slug{/*path}", async (req, res) => {
   const project = await Project.findOne({ "published.slug": String(req.params.slug) }).lean();
   const checkpoint = project && (await Checkpoint.findById(project.published.checkpoint).lean());
-  if (!checkpoint) throw notFound("This site is not published");
+  if (!checkpoint) {
+    if (req.accepts(["json", "html"]) !== "html") throw notFound("This site is not published");
+    return res.status(404).set("Cache-Control", "no-store").send(NOT_PUBLISHED);
+  }
 
   const wanted = (req.params.path || []).join("/") || "index.html";
   const find = (name) => checkpoint.files.find((file) => file.path === name);
@@ -141,7 +148,7 @@ router.delete("/project/:projectId", async (req, res) => {
 router.get("/project/:projectId/download", async (req, res) => {
   const live = await Sandbox.findOne({ project: req.project._id, active: true, status: "running" });
   const checkpoint = await latestCheckpoint(req.project._id);
-  const fromSandbox = live && (await agentRequest(live._id, "/export").catch(() => null));
+  const fromSandbox = live && (await agentRequest(target(live), "/export").catch(() => null));
   const files = fromSandbox?.files || (checkpoint && (await loadFiles(checkpoint)));
   if (!files) throw new HttpError(409, "Open the project once before downloading it");
 
@@ -184,33 +191,45 @@ router.post("/project/:projectId/checkpoints/:checkpointId/restore", async (req,
   // Read the target first: saving the current state can prune old versions.
   const files = await loadFiles(checkpoint);
   await saveFromSandbox(sandbox, { label: "Before restore", kind: "manual" });
-  await agentRequest(sandbox._id, "/restore", { method: "POST", body: { files }, timeout: 200_000 });
+  await agentRequest(target(sandbox), "/restore", { method: "POST", body: { files }, timeout: 200_000 });
   await saveFromSandbox(sandbox, { label: `Restored: ${checkpoint.label}`.slice(0, 120), kind: "manual" });
   res.json({ message: "Version restored" });
 });
 
 /* Publishing */
 
-// One build at a time: on a small server, two together could use up its memory.
-let lastBuild = Promise.resolve();
-function buildInTurn(sandboxId) {
-  const build = lastBuild.then(() => agentRequest(sandboxId, "/build", { method: "POST", timeout: 200_000 }));
-  lastBuild = build.catch(() => {});
-  return build;
-}
-
 const slugFor = (title) => {
   const words = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   return `${words || "site"}-${randomBytes(3).toString("hex")}`;
 };
 
+/**
+ * Builds the project and puts the result online. The link is chosen once and then stays the same.
+ */
+async function publish(projectId, sandbox) {
+  const { files } = await agentRequest(target(sandbox), "/build", { method: "POST", timeout: 200_000 });
+  if (!(await stillHolds(sandbox))) throw new HttpError(409, "The project was closed while it was being published. Open it and publish again.");
+  const checkpoint = await saveFiles(projectId, files, { label: "Published site", kind: "publish" });
+
+  // Read again here: the copy from the start of the request may be older than the last publish.
+  const project = await Project.findById(projectId);
+  if (!project) throw notFound("Project not found");
+  project.published = { slug: project.published?.slug || slugFor(project.title), checkpoint: checkpoint._id, at: new Date() };
+  await project.save();
+  return presentProject(project).published;
+}
+
+// One at a time, from the build to the new link. Two together would need too much memory, and could
+// each choose a link of their own, leaving the first one dead.
+let lastPublish = Promise.resolve();
+function publishInTurn(projectId, sandbox) {
+  const result = lastPublish.then(() => publish(projectId, sandbox));
+  lastPublish = result.catch(() => {});
+  return result;
+}
+
 router.post("/project/:projectId/publish", rateLimit({ name: "publish", limit: 10, windowSec: 600 }), async (req, res) => {
-  const sandbox = await liveSandbox(req.project);
-  const { files } = await buildInTurn(sandbox._id);
-  const checkpoint = await saveFiles(req.project._id, files, { label: "Published site", kind: "publish" });
-  req.project.published = { slug: req.project.published?.slug || slugFor(req.project.title), checkpoint: checkpoint._id, at: new Date() };
-  await req.project.save();
-  res.json({ published: presentProject(req.project).published });
+  res.json({ published: await publishInTurn(req.project._id, await liveSandbox(req.project)) });
 });
 
 router.delete("/project/:projectId/publish", async (req, res) => {

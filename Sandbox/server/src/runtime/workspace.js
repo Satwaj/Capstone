@@ -31,10 +31,10 @@ async function call(path, options = {}) {
   return body;
 }
 
-export async function create({ sandboxId }) {
+export async function create({ sandboxId, projectId }) {
   await call("/host/sandboxes", {
     method: "POST",
-    body: JSON.stringify({ id: sandboxId, token: sandboxToken(sandboxId) }),
+    body: JSON.stringify({ id: sandboxId, token: sandboxToken({ sandboxId, projectId: String(projectId) }) }),
   });
 }
 
@@ -47,6 +47,11 @@ export async function reserve() {
     signal: AbortSignal.timeout(10_000),
   });
   return response.ok ? (await response.json()).id : null;
+}
+
+/** Tells the host about a new key, which it needs if it ever has to restart that sandbox's agent. */
+export async function remember({ sandboxId, token }) {
+  await call(`/host/sandboxes/${sandboxId}/token`, { method: "POST", body: JSON.stringify({ token }) });
 }
 
 /** Wakes a sleeping host early, so it is ready by the time a project is opened. */
