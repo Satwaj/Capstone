@@ -13,6 +13,9 @@
     "Sandbox/router"
   ],
   "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "stop": "docker compose stop",
+    "logs": "docker compose logs --tail 100 --follow app workspace",
     "start": "node gateway/server.js",
     "test": "node --test \"shared/test/*.test.js\" \"Sandbox/server/test/*.test.js\" \"Ai-orchestration/test/*.test.js\"",
     "smoke": "node scripts/smoke.mjs"

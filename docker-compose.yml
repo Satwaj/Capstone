@@ -5,6 +5,14 @@ name: capstone
 services:
   app:
     build: .
+    develop: # npm run dev rebuilds a service when one of these folders changes
+      watch:
+        - { action: rebuild, path: ./shared }
+        - { action: rebuild, path: ./gateway }
+        - { action: rebuild, path: ./Auth }
+        - { action: rebuild, path: ./Ai-orchestration }
+        - { action: rebuild, path: ./notification }
+        - { action: rebuild, path: ./Sandbox/server }
     ports: ["127.0.0.1:8080:3000"]
     env_file: [{ path: .env, required: false }]
     environment:
@@ -30,6 +38,11 @@ services:
 
   workspace:
     build: { context: Sandbox, dockerfile: host/Dockerfile }
+    develop:
+      watch:
+        - { action: rebuild, path: ./Sandbox/agent }
+        - { action: rebuild, path: ./Sandbox/host }
+        - { action: rebuild, path: ./Sandbox/template }
     ports: ["127.0.0.1:8090:8090"]
     environment:
       WORKSPACE_HOST_KEY: ${WORKSPACE_HOST_KEY:-local-workspace-host-key}

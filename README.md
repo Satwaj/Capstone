@@ -19,11 +19,10 @@ Describe an app, watch an AI build it, edit the code yourself, restyle it, and p
 You need Docker, and a free [Groq key](https://console.groq.com/keys) for the AI.
 
 ```bash
-cp .env.example .env        # then add GROQ_API_KEY
-docker compose up --build
+npm run dev
 ```
 
-Open http://localhost:8080 and choose **Try it as a guest**.
+Open http://localhost:5173 and choose **Try it as a guest**. The first start creates `.env`, where the Groq key goes. All steps: [docs/LOCAL.md](docs/LOCAL.md)
 
 Dashboards: `docker compose --profile monitoring up -d`, then http://localhost:3001.
 
@@ -43,6 +42,7 @@ For Postman, import [docs/Capstone.postman_collection.json](docs/Capstone.postma
 
 | Read this | For |
 | --- | --- |
+| [docs/LOCAL.md](docs/LOCAL.md) | Running it on your computer, step by step |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | Putting it online with Render, and optionally Vercel |
 | [docs/AWS.md](docs/AWS.md) | Running it on Kubernetes, locally or on AWS |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works and why it was built this way |
