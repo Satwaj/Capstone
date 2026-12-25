@@ -39,6 +39,8 @@ services:
     mem_limit: 512m
     memswap_limit: 512m
     pids_limit: 512
+    # Render does not let root stop other users' processes. Same here, so the tests cover it.
+    cap_drop: [KILL]
 
   mongo:
     image: mongo:8.0

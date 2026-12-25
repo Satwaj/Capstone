@@ -38,16 +38,25 @@ async function processesOf(uid) {
 }
 
 /**
+ * Stops one process, or with -1 everything a user runs. The signal is sent by that user, because
+ * some platforms, Render among them, do not let even root stop another user's processes.
+ */
+const stopAs = (uid, pid) =>
+  new Promise((resolve) => {
+    const helper = spawn("/bin/sh", ["-c", `kill -KILL ${pid}`], { uid, gid: uid, cwd: "/", env: {}, stdio: "ignore" });
+    helper.once("error", resolve); // for example when memory is short: the caller tries again
+    helper.once("exit", resolve);
+  });
+
+/**
  * Stops everything a user runs, and checks that it is gone. One pass is not enough: a process can
- * start another one just as it is being stopped. Uses no helper program, because starting one can
- * itself fail when memory is short.
+ * start another one just as it is being stopped.
  */
 async function killAll(uid) {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const pids = await processesOf(uid);
-    if (pids.length === 0) return;
-    for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-    await sleep(100);
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if ((await processesOf(uid)).length === 0) return;
+    await stopAs(uid, -1);
+    await sleep(50);
   }
   throw new Error(`Processes of user ${uid} could not be stopped`);
 }
@@ -64,6 +73,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export class SandboxManager {
   sandboxes = new Map();
   standby = null;
+  stuckSlots = new Set(); // Linux users with processes that would not stop: never given to anyone else
 
   constructor({ maxSandboxes, idleMs }) {
     this.maxSandboxes = maxSandboxes;
@@ -100,7 +110,7 @@ export class SandboxManager {
   freeSlot() {
     const used = new Set([...this.sandboxes.values(), this.standby].filter(Boolean).map((sandbox) => sandbox.slot));
     let slot = 0;
-    while (used.has(slot)) slot += 1;
+    while (used.has(slot) || this.stuckSlots.has(slot)) slot += 1;
     return slot;
   }
 
@@ -315,7 +325,7 @@ export class SandboxManager {
         const child = current;
         if (!child) return;
         const exited = new Promise((resolve) => child.once("exit", resolve));
-        child.kill("SIGKILL");
+        await stopAs(sandbox.uid, child.pid);
         await exited;
       },
       resume() {
@@ -347,7 +357,10 @@ export class SandboxManager {
     sandbox.stopped = true;
     await sandbox.started?.catch(() => {});
     // By user, so anything started from the sandbox's terminal is stopped as well.
-    await killAll(sandbox.uid).catch((error) => console.error(error.message));
+    await killAll(sandbox.uid).catch((error) => {
+      console.error(error.message);
+      this.stuckSlots.add(sandbox.slot);
+    });
     await fs.rm(sandbox.home, { recursive: true, force: true, maxRetries: 3 });
   }
 
